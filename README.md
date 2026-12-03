@@ -8,6 +8,8 @@ TitoDocs is a self-hosted editor that people use together in real time. It has t
 
 Everyone who opens a file edits the same copy, sees the others' cursors, and changes are saved as you type.
 
+![A document with a checklist and a table. Another editor's cursor shows his name, and a comment thread is open beside the page.](docs/screenshots/document.png)
+
 ## Features
 
 ### Documents
@@ -23,6 +25,8 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 - **Templates:** letter, meeting notes, project proposal and résumé.
 
 ### Code and text files
+
+![A Python file in the code editor, in dark mode, with tabs for two other files and the document map.](docs/screenshots/code.png)
 
 - **Syntax highlighting** for 143 languages, picked from the file name or from the Language menu.
 - **Tabs:** open several files in tabs.
@@ -50,6 +54,8 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 
 ### Workspaces and live components
 
+![A workspace page with a task list, with assignees and due dates, and a voting table.](docs/screenshots/workspace.png)
+
 - **Workspaces** hold a tree of pages and subpages. You can:
   - Add and rename pages.
   - Reorder pages by dragging them, or with Move up and Move down.
@@ -61,6 +67,8 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 - **Phones:** on small screens the page tree moves into a drawer.
 
 ### Everywhere
+
+![The home page, with templates and recent files. One file is starred, and one was shared by another person.](docs/screenshots/home.png)
 
 - **Real-time collaboration:** live cursors with names, and the avatars of everyone in the file.
 - **Sharing:** invite people as viewers, commenters or editors, or turn on link sharing for everyone signed in. Access changes apply to files that are already open, right away.
@@ -136,6 +144,8 @@ npm run test:e2e                  # end-to-end tests in Chromium
 
 The end-to-end tests build the app and serve it on port 4790 with an empty data directory. They save screenshots to `test-results/screenshots/`.
 
+`npm run screenshots` takes the screenshots in this README the same way, and saves them to `docs/screenshots/`.
+
 On every pull request, CI:
 - Runs the typecheck and server tests on Node 24 and 26.
 - Runs the end-to-end tests and uploads the screenshots and the Playwright report as artifacts.
@@ -146,7 +156,7 @@ On every pull request, CI:
 - `client/`: React and TypeScript, built with Vite. Documents and workspace pages use [TipTap](https://tiptap.dev/) (ProseMirror). Code files use [CodeMirror](https://codemirror.net/) 6.
 - `server/`: an Express API, plus a [Hocuspocus](https://tiptap.dev/docs/hocuspocus) server that syncs [Yjs](https://yjs.dev/) documents for live editing. Data is stored in SQLite.
 - `shared/`: types used by both.
-- `e2e/`: [Playwright](https://playwright.dev/) tests.
+- `e2e/`: [Playwright](https://playwright.dev/) tests, and the script that takes the README's screenshots.
 
 ## Known limitations
 
