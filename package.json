@@ -14,7 +14,8 @@
     "start": "node server/index.ts --production",
     "typecheck": "tsc -p tsconfig.json && tsc -p server/tsconfig.json",
     "test": "node --test --test-concurrency=1 --test-force-exit \"server/test/*.test.ts\"",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "screenshots": "playwright test --config playwright.screenshots.config.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
