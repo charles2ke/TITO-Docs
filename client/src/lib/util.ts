@@ -13,6 +13,8 @@ export function fileUrl(file: Pick<FileMeta, 'id' | 'type' | 'workspaceId'>): st
       return `/w/${file.workspaceId}/${file.id}`;
     case 'component':
       return `/c/${file.id}`;
+    case 'sheet':
+      return `/s/${file.id}`;
   }
 }
 
@@ -27,6 +29,7 @@ export const TYPE_LABELS: Record<FileType, string> = {
   workspace: 'Workspace',
   page: 'Page',
   component: 'Loop component',
+  sheet: 'Spreadsheet',
 };
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });

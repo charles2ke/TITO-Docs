@@ -58,6 +58,7 @@ const DEFAULT_TITLES: Record<FileType, string> = {
   workspace: 'Untitled workspace',
   page: 'Untitled page',
   component: 'Loop component',
+  sheet: 'Untitled spreadsheet',
 };
 
 interface Loaded {

@@ -1,13 +1,13 @@
 // Types and constants shared by the server and the browser client.
 
-export type FileType = 'doc' | 'code' | 'workspace' | 'page' | 'component';
+export type FileType = 'doc' | 'code' | 'sheet' | 'workspace' | 'page' | 'component';
 export type Role = 'owner' | 'editor' | 'commenter' | 'viewer';
 export type MemberRole = Exclude<Role, 'owner'>;
 export type LinkAccess = 'none' | 'view' | 'comment' | 'edit';
 export type ComponentType = 'rich' | 'tasks' | 'voting' | 'progress' | 'qna';
 export type FileView = 'recent' | 'mine' | 'shared' | 'starred' | 'trash';
 
-export const FILE_TYPES: readonly FileType[] = ['doc', 'code', 'workspace', 'page', 'component'];
+export const FILE_TYPES: readonly FileType[] = ['doc', 'code', 'sheet', 'workspace', 'page', 'component'];
 export const MEMBER_ROLES: readonly MemberRole[] = ['viewer', 'commenter', 'editor'];
 export const LINK_ACCESS: readonly LinkAccess[] = ['none', 'view', 'comment', 'edit'];
 export const COMPONENT_TYPES: readonly ComponentType[] = ['rich', 'tasks', 'voting', 'progress', 'qna'];
@@ -32,6 +32,8 @@ export const CODE_FIELD = 'content';
 export const META_FIELD = 'meta';
 /** Yjs array holding structured Loop component items. */
 export const ITEMS_FIELD = 'items';
+/** Yjs array holding the sheets of a spreadsheet. */
+export const SHEETS_FIELD = 'sheets';
 /** Yjs map holding comment threads (in the `<fileId>:comments` document). */
 export const THREADS_FIELD = 'threads';
 
