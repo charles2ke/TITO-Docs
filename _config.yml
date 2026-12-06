@@ -1,0 +1,31 @@
+# Settings for the website, https://charles2ke.github.io/TITO-Docs/.
+# .github/workflows/pages.yml builds it with Jekyll, and README.md becomes its home page.
+# Jekyll reads {{ and {% in README.md as Liquid: text like {{ name }} disappears from the
+# site, and an unknown {% tag %} fails the build.
+title: TitoDocs
+description: Self-hosted, real-time collaborative documents, code editor and Loop-style workspaces.
+theme: jekyll-theme-cayman
+
+# Shows README.md's first heading once, in the theme's header.
+titles_from_headings:
+  strip_title: true
+
+# Publishes README.md as the home page only, not also as a file.
+readme_index:
+  remove_originals: true
+
+# Leaves the app out, so the site is README.md and its screenshots in docs/.
+exclude:
+  - client
+  - e2e
+  - server
+  - shared
+  - Dockerfile
+  - LICENSE
+  - SECURITY.md
+  - package.json
+  - package-lock.json
+  - playwright.config.ts
+  - playwright.screenshots.config.ts
+  - tsconfig.json
+  - vite.config.ts

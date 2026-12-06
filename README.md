@@ -150,6 +150,7 @@ On every pull request, CI:
 - Runs the typecheck and server tests on Node 24 and 26.
 - Runs the end-to-end tests and uploads the screenshots and the Playwright report as artifacts.
 - Builds the Docker image.
+- Builds the website.
 
 ## How it's built
 
@@ -157,6 +158,7 @@ On every pull request, CI:
 - `server/`: an Express API, plus a [Hocuspocus](https://tiptap.dev/docs/hocuspocus) server that syncs [Yjs](https://yjs.dev/) documents for live editing. Data is stored in SQLite.
 - `shared/`: types used by both.
 - `e2e/`: [Playwright](https://playwright.dev/) tests, and the script that takes the README's screenshots.
+- `_config.yml`: settings for [the website](https://charles2ke.github.io/TITO-Docs/), which shows this README. GitHub Pages builds it with Jekyll, and `.github/workflows/pages.yml` publishes it on every push to `main`.
 
 ## Known limitations
 
@@ -186,4 +188,4 @@ On every pull request, CI:
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](https://github.com/charles2ke/TITO-Docs/blob/main/LICENSE)
