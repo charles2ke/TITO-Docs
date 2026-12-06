@@ -15,6 +15,7 @@ readme_index:
   remove_originals: true
 
 # Leaves the app out, so the site is README.md and its screenshots in docs/.
+# New top-level files and folders are published too, unless they're listed here.
 exclude:
   - client
   - e2e

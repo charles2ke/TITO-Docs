@@ -158,7 +158,7 @@ On every pull request, CI:
 - `server/`: an Express API, plus a [Hocuspocus](https://tiptap.dev/docs/hocuspocus) server that syncs [Yjs](https://yjs.dev/) documents for live editing. Data is stored in SQLite.
 - `shared/`: types used by both.
 - `e2e/`: [Playwright](https://playwright.dev/) tests, and the script that takes the README's screenshots.
-- `_config.yml`: settings for [the website](https://charles2ke.github.io/TITO-Docs/), which shows this README. GitHub Pages builds it with Jekyll, and `.github/workflows/pages.yml` publishes it on every push to `main`.
+- `_config.yml`: settings for [the website](https://charles2ke.github.io/TITO-Docs/), which shows this README. `.github/workflows/pages.yml` builds it with Jekyll and publishes it to GitHub Pages on every push to `main`.
 
 ## Known limitations
 
