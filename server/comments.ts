@@ -61,6 +61,12 @@ export function commentsUpdateAllowed(document: Y.Doc, update: Uint8Array, userI
   } catch {
     return false;
   }
+  // Changes that depend on edits the server doesn't have yet (such as deletes of someone's next comment) would be
+  // applied later, unchecked. The app only sends changes on top of what it got from the server, so refuse them.
+  if (copy.store.pendingStructs || copy.store.pendingDs) {
+    copy.destroy();
+    return false;
+  }
   const after = copy.getMap(THREADS_FIELD).toJSON() as Json;
   copy.destroy();
 

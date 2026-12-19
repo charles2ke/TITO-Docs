@@ -3,6 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import { MessageType, type HocuspocusProvider } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
+import { commentsUpdateAllowed } from '../comments.ts';
 import { CODE_FIELD, THREADS_FIELD, commentsDocName } from '../../shared/types.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
@@ -220,6 +221,28 @@ describe('collaboration', () => {
     });
     await waitFor(() => serverThreads(name).his === undefined && serverThreads(name).mine?.replies.length === 0);
     moderator.destroy();
+  });
+
+  it('refuses comment changes that would apply to edits the server does not have yet', async () => {
+    const aliceUser = { id: 'alice-id', displayName: 'Alice' };
+    const doc = new Y.Doc();
+    postThread(doc, 'a1', aliceUser, 'First');
+    // An update with no new content, only deletes of Alice's next edits.
+    const future = new Y.Doc();
+    Y.applyUpdate(future, Y.encodeStateAsUpdate(doc));
+    future.clientID = doc.clientID;
+    postThread(future, 'a2', aliceUser, 'Second');
+    future.getMap(THREADS_FIELD).delete('a2');
+    const deletesOnly = Y.encodeStateAsUpdate(future, Y.encodeStateVector(future));
+    assert.equal(commentsUpdateAllowed(doc, deletesOnly, 'bob-id', false), false);
+
+    // Alice's own next comment is still fine.
+    const next = new Y.Doc();
+    Y.applyUpdate(next, Y.encodeStateAsUpdate(doc));
+    next.clientID = doc.clientID;
+    const vector = Y.encodeStateVector(doc);
+    postThread(next, 'a2', aliceUser, 'Second');
+    assert.equal(commentsUpdateAllowed(doc, Y.encodeStateAsUpdate(next, vector), 'alice-id', false), true);
   });
 
   it('denies documents the user cannot access', async () => {
