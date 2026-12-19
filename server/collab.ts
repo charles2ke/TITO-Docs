@@ -1,13 +1,15 @@
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { Hocuspocus, type WebSocketLike } from '@hocuspocus/server';
+import { Hocuspocus, type Connection, type ConnectionConfiguration, type WebSocketLike } from '@hocuspocus/server';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import * as Y from 'yjs';
+import { commentsUpdateAllowed } from './comments.ts';
 import type { Config } from './config.ts';
 import { transaction, type DB } from './db.ts';
 import { isAllowedOrigin, sessionFromCookieHeader } from './http.ts';
 import {
   createVersion,
+  getAclRoot,
   getFile,
   getRole,
   getStoredState,
@@ -26,6 +28,19 @@ export interface CollabContext {
 
 const AUTO_VERSION_INTERVAL_MS = 10 * 60 * 1000;
 const HEARTBEAT_MS = 25_000;
+/** The y-protocols sync message that only carries a state vector, not changes. */
+const SYNC_STEP_1 = 0;
+/** Connections still being set up after this long have failed, so they no longer need access updates. */
+const SETUP_TIMEOUT_MS = 60_000;
+
+/** A connection that has been authenticated but isn't in its document's list of connections yet. */
+interface PendingConnection {
+  config: ConnectionConfiguration;
+  userId: string;
+  fileId: string;
+  kind: 'content' | 'comments';
+  since: number;
+}
 
 /** Hocuspocus logs hook errors that have a message; expected denials are not worth logging. */
 const denied = (reason: string): Error => Object.assign(new Error(), { reason });
@@ -42,8 +57,8 @@ export function parseDocName(name: string): { fileId: string; kind: 'content' | 
 function documentAccess(db: DB, userId: string, file: FileRow, kind: 'content' | 'comments'): { readOnly: boolean } | null {
   const role = getRole(db, userId, file);
   if (!role) return null;
-  // Workspace documents only carry presence and server notifications.
-  if (file.trashed_at || file.type === 'workspace') return { readOnly: true };
+  // Workspace documents only carry presence and server notifications. Everything in a trashed workspace is read-only too.
+  if (file.trashed_at || file.type === 'workspace' || getAclRoot(db, file)?.trashed_at) return { readOnly: true };
   return { readOnly: kind === 'comments' ? !canComment(role) : !canEdit(role) };
 }
 
@@ -67,6 +82,13 @@ export interface Collab {
 }
 
 export function createCollab(db: DB, config: Config): Collab {
+  /** Connections whose current message broke the comment rules (they are read-only until it has been handled). */
+  const refused = new WeakSet<Connection>();
+  /**
+   * Access changes made while a connection is being set up are applied to its configuration, which Hocuspocus reads
+   * when it creates the connection, and checked again once it has connected.
+   */
+  const pending = new Set<PendingConnection>();
   const hocuspocus = new Hocuspocus<CollabContext>({
     name: 'titodocs',
     quiet: true,
@@ -79,6 +101,44 @@ export function createCollab(db: DB, config: Config): Collab {
       const access = parsed && file && context.user ? documentAccess(db, context.user.id, file, parsed.kind) : null;
       if (!access) throw denied('forbidden');
       connectionConfig.readOnly = access.readOnly;
+      const now = Date.now();
+      for (const entry of pending) if (now - entry.since > SETUP_TIMEOUT_MS) pending.delete(entry);
+      pending.add({ config: connectionConfig, userId: context.user.id, fileId: file!.id, kind: parsed!.kind, since: now });
+    },
+
+    async connected({ connection, connectionConfig, context }) {
+      const entry = [...pending].find((item) => item.config === connectionConfig);
+      if (!entry) return;
+      pending.delete(entry);
+      const file = getFile(db, entry.fileId);
+      const access = file && documentAccess(db, context.user.id, file, entry.kind);
+      connection.sendStateless(JSON.stringify({ type: 'access' } satisfies StatelessMessage));
+      if (access) {
+        connection.readOnly = access.readOnly;
+      } else {
+        connection.close();
+      }
+    },
+
+    // Comment rules are checked here too, so that a modified client cannot break them. A change that breaks them is
+    // refused like a change from someone who may only read: it is not applied, and the client is told so.
+    async beforeSync({ documentName, document, connection, context, type, payload }) {
+      if (type === SYNC_STEP_1 || connection.readOnly || parseDocName(documentName)?.kind !== 'comments') return;
+      const file = getFile(db, parseDocName(documentName)!.fileId);
+      const moderator = !!file && canEdit(getRole(db, context.user.id, file));
+      if (!commentsUpdateAllowed(document, payload, context.user.id, moderator)) {
+        connection.readOnly = true;
+        refused.add(connection);
+      }
+    },
+
+    async afterHandleMessage({ documentName, connection, context }) {
+      if (!refused.delete(connection)) return;
+      const parsed = parseDocName(documentName);
+      const file = parsed && getFile(db, parsed.fileId);
+      const access = parsed && file ? documentAccess(db, context.user.id, file, parsed.kind) : null;
+      if (access) connection.readOnly = access.readOnly;
+      else connection.close();
     },
 
     async onLoadDocument({ documentName }) {
@@ -179,6 +239,12 @@ export function createCollab(db: DB, config: Config): Collab {
             if (access) connection.readOnly = access.readOnly;
             else connection.close();
           }
+        }
+        for (const entry of pending) {
+          if (entry.fileId !== fileId) continue;
+          const access = file && documentAccess(db, entry.userId, file, entry.kind);
+          // Read-only until the `connected` hook closes it, if access was lost.
+          entry.config.readOnly = access ? access.readOnly : true;
         }
       }
     },

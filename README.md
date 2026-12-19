@@ -64,6 +64,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 - **Live components:** task list (with assignees and due dates), progress tracker, voting table, Q&A and paragraph.
   - Insert them from the `/` menu or the Insert menu.
   - Each component has its own link, so people can open just the component. Their changes show up live on the page.
+  - Components made on a page share the workspace's access. Components made on their own are private until shared.
 - **Phones:** on small screens the page tree moves into a drawer.
 
 ### Everywhere
@@ -104,6 +105,18 @@ docker run -d --name titodocs -p 3000:3000 -v titodocs-data:/data titodocs
 ```
 
 The container runs as the unprivileged `node` user and keeps its data in the `/data` volume.
+
+### Resetting a password
+
+There's no admin screen. If someone forgets their password, run this on the server, with the same `DATA_DIR` as the server:
+
+```sh
+npm run reset-password -- <username>
+# or, with Docker:
+docker exec titodocs node server/reset-password.ts <username>
+```
+
+It prints a new random password and signs the account out everywhere. Pages they already have open keep their live connection until it reconnects. They can then choose a new password in their settings.
 
 ### Configuration
 
@@ -165,22 +178,19 @@ On every pull request, CI:
 **Documents**
 - There's no suggesting mode (tracked changes).
 - There's no automatic pagination: page breaks are manual.
-- Comment rules are enforced by the app, not the server. The app only lets you edit your own comments, and delete your own (or anyone's, if you moderate). Someone who may comment could still change other people's comments with a modified client.
+- The server checks that each comment's author is the account that posted it, but not the name and color saved with it, so a modified client could show a different name on its own comments.
 - The .docx export hasn't been tested in Microsoft Word, and the PDF download has only been checked with pdf.js.
 - The PDF download draws every font as Arimo, Tinos or Cousine (which have the widths of Arial, Times New Roman and Courier New), so other fonts look different. Code blocks are light, as in the .docx download. Images from other sites become links.
 - The PDF download can't show characters that its fonts lack, such as Chinese, Japanese and Korean, and right-to-left text may come out in the wrong order. It warns about both and suggests printing to PDF instead.
 
 **Workspaces**
-- Anyone signed in who has a component's link can open and edit it.
 - Components aren't included in version history, search or downloads.
 - Dragging a block re-creates it, so text someone else types into that block at the same moment is lost.
-- The owner can still edit the pages of a workspace that is in the trash.
 
 **Collaboration**
 - An edit made at the very moment someone's access is lowered is not saved.
-- If someone's access changes just as they connect, the change may only apply once they reconnect.
 - Selecting text in read-only files depends on internals of `prosemirror-view`.
-- There's no password reset or admin screen, so a forgotten password can't be recovered in the app.
+- There's no admin screen, and people can't reset a forgotten password themselves: the server admin resets it from the command line (see [Resetting a password](#resetting-a-password)).
 
 **Testing**
 - Tested in Chromium only: on desktop, and in a phone-sized window for workspaces.

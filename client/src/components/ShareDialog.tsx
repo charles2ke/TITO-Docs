@@ -71,9 +71,10 @@ export function ShareDialog({ file, workspace, onClose }: ShareDialogProps) {
 
   return (
     <Dialog title={`Share “${file.title}”`} onClose={onClose} className="share-dialog">
-      {file.type === 'page' && workspace && (
+      {file.workspaceId && workspace && (
         <p className="hint">
-          Pages use the sharing settings of the workspace <strong>{workspace.title}</strong>.
+          {file.type === 'component' ? 'This component uses' : 'Pages use'} the sharing settings of the workspace{' '}
+          <strong>{workspace.title}</strong>.
         </p>
       )}
       {manage && (

@@ -246,7 +246,11 @@ export function AppHeader({ file, workspace, status, people, onFileChange, menub
       <div className="header-main">
         <div className="header-title-row">
           <span className="header-type-icon">{icon}</span>
-          <TitleInput title={file.title} editable={canEdit(file.role) && !file.trashedAt} onRename={rename} />
+          <TitleInput
+            title={file.title}
+            editable={canEdit(file.role) && !file.trashedAt && !workspace?.trashedAt}
+            onRename={rename}
+          />
           {star && <StarButton file={file} onChange={(starred) => onFileChange((current) => ({ ...current, starred }))} />}
           <SaveStatus status={status} readOnly={!canEdit(file.role)} />
         </div>

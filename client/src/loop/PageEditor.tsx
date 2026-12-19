@@ -212,8 +212,10 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   useLiveFile(state, room);
   const status = useRoomStatus(room);
 
-  const canEditPage = canEdit(file.role) && !file.trashedAt && !status.denied;
-  const canCommentPage = canComment(file.role) && !file.trashedAt && !status.denied;
+  // Everything in a trashed workspace is read-only, even for its owner.
+  const trashed = !!(file.trashedAt || workspace.trashedAt);
+  const canEditPage = canEdit(file.role) && !trashed && !status.denied;
+  const canCommentPage = canComment(file.role) && !trashed && !status.denied;
 
   const threads = useMemo<ThreadsMap>(() => commentsRoom.doc.getMap<Y.Map<unknown>>(THREADS_FIELD), [commentsRoom]);
   const author = useMemo<CommentAuthor>(() => ({ id: user.id, name: user.displayName, color: user.color }), [user]);
@@ -239,7 +241,12 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
     async (target: Editor, type: ComponentType) => {
       const at = trackPosition(target.state, cursorOf(target.state));
       try {
-        const { file: component } = await api.createFile({ type: 'component', componentType: type, title: COMPONENT_TYPES[type].label });
+        const { file: component } = await api.createFile({
+          type: 'component',
+          componentType: type,
+          title: COMPONENT_TYPES[type].label,
+          workspaceId: workspace.id,
+        });
         if (target.isDestroyed || !target.isEditable) return;
         markFresh(component.id);
         target.chain().insertLoopComponent({ id: component.id, type }, resolveBlockPosition(target.state, at)).run();
@@ -247,7 +254,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
         toast.error(error);
       }
     },
-    [toast],
+    [toast, workspace.id],
   );
   const startSubpage = useCallback((target: Editor) => {
     subpageAt.current = trackPosition(target.state, cursorOf(target.state));

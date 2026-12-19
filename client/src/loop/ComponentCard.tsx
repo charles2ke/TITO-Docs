@@ -45,8 +45,10 @@ export function useComponentRoom(state: FileState) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [status.unsynced]);
 
-  const editable = !!file && loaded && canEdit(file.role) && !file.trashedAt && !status.denied;
-  return { room, status, people, loaded, editable };
+  // A component of a trashed workspace is read-only, like the workspace's pages.
+  const trashed = !!(file?.trashedAt || state.workspace?.trashedAt);
+  const editable = !!file && loaded && canEdit(file.role) && !trashed && !status.denied;
+  return { room, status, people, loaded, editable, trashed };
 }
 
 const VIEWS: Record<ComponentType, (props: ComponentViewProps) => ReactNode> = {
@@ -98,7 +100,7 @@ interface ComponentCardProps {
 export function ComponentCard({ id, selected, readOnly, onRemove, onType }: ComponentCardProps) {
   const state = useFile(id);
   const { file, error } = state;
-  const { room, people, loaded, editable: canEditComponent, status } = useComponentRoom(state);
+  const { room, people, loaded, editable: canEditComponent, status, trashed } = useComponentRoom(state);
   const editable = canEditComponent && !readOnly;
   const toast = useToast();
   const copyLink = useCopyComponentLink();
@@ -146,7 +148,7 @@ export function ComponentCard({ id, selected, readOnly, onRemove, onType }: Comp
           <info.icon size={16} aria-hidden />
         </span>
         <span className="loop-card-title" data-loop-interactive>
-          <TitleInput title={file.title} editable={canEdit(file.role) && !file.trashedAt && !readOnly} onRename={rename} label="Component name" />
+          <TitleInput title={file.title} editable={canEdit(file.role) && !trashed && !readOnly} onRename={rename} label="Component name" />
         </span>
         <span className="loop-card-actions" data-loop-interactive>
           {people.length > 0 && (

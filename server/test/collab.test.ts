@@ -3,6 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import { MessageType, type HocuspocusProvider } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
+import { commentsUpdateAllowed } from '../comments.ts';
 import { CODE_FIELD, THREADS_FIELD, commentsDocName } from '../../shared/types.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
@@ -52,6 +53,29 @@ const notices = (provider: HocuspocusProvider) => {
   const types: string[] = [];
   provider.on('stateless', ({ payload }: { payload: string }) => types.push(JSON.parse(payload).type));
   return types;
+};
+
+const userOf = async (client: Client): Promise<{ id: string; displayName: string }> => (await client.get('/api/auth/me')).data.user;
+
+/** Starts a comment thread the way the app does. */
+const postThread = (doc: Y.Doc, id: string, user: { id: string; displayName: string }, text: string) => {
+  const thread = new Y.Map<unknown>();
+  doc.transact(() => {
+    thread.set('id', id);
+    thread.set('author', { id: user.id, name: user.displayName, color: '#1c7ed6' });
+    thread.set('text', text);
+    thread.set('createdAt', Date.now());
+    thread.set('resolved', false);
+    thread.set('replies', new Y.Array());
+    doc.getMap(THREADS_FIELD).set(id, thread);
+  });
+};
+
+/** The comment threads the server has, as plain objects. */
+const serverThreads = (name: string) => {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, server.collab.getState(name)!);
+  return copy.getMap(THREADS_FIELD).toJSON() as Record<string, { text: string; resolved: boolean; replies: { id: string; text: string }[] }>;
 };
 
 const memberId = (members: { user: { id: string; username: string } }[], username: string) =>
@@ -115,8 +139,8 @@ describe('collaboration', () => {
     assert.equal(bComments.provider.authorizedScope, 'read-write');
 
     b.document.getText(CODE_FIELD).insert(0, 'vandalism');
-    bComments.document.getMap(THREADS_FIELD).set('t1', 'Looks good');
-    await waitFor(() => aComments.document.getMap(THREADS_FIELD).get('t1') === 'Looks good');
+    postThread(bComments.document, 't1', await userOf(bob), 'Looks good');
+    await waitFor(() => aComments.document.getMap<Y.Map<unknown>>(THREADS_FIELD).get('t1')?.get('text') === 'Looks good');
     a.document.getText(CODE_FIELD).insert(0, 'legit');
     await waitFor(() => b.document.getText(CODE_FIELD).toString().includes('legit'));
     assert.equal(a.document.getText(CODE_FIELD).toString(), 'legit');
@@ -125,6 +149,182 @@ describe('collaboration', () => {
     assert.equal(serverCopy.getText(CODE_FIELD).toString(), 'legit');
 
     for (const connection of [a, b, aComments, bComments]) connection.destroy();
+  });
+
+  it('enforces the comment rules on the server', async () => {
+    const file = await newFile('doc');
+    await alice.post(`/api/files/${file.id}/members`, { username: 'bob', role: 'commenter' });
+    const [aliceUser, bobUser] = await Promise.all([userOf(alice), userOf(bob)]);
+    const name = commentsDocName(file.id);
+    const aComments = connect(server, alice, name);
+    await aComments.synced;
+    postThread(aComments.document, 'mine', aliceUser, 'Alice wrote this');
+    await waitFor(() => serverThreads(name).mine?.text === 'Alice wrote this');
+
+    /** Makes a change as Bob, from a fresh connection, and resolves with whether the server applied it. */
+    const asBob = async (change: (threads: Y.Map<Y.Map<unknown>>) => void): Promise<boolean> => {
+      const connection = connect(server, bob, name);
+      await connection.synced;
+      const replies = updateReplies(connection.provider);
+      change(connection.document.getMap(THREADS_FIELD));
+      await waitFor(() => replies.length > 0);
+      // Refused changes leave Bob's access as it was.
+      assert.equal(connections(name).bob, 'write');
+      connection.destroy();
+      await waitFor(() => !connections(name).bob);
+      return replies.every(Boolean);
+    };
+    const reply = (author: { id: string; displayName: string }, id: string, text: string) => ({
+      id,
+      author: { id: author.id, name: author.displayName, color: '#1c7ed6' },
+      text,
+      createdAt: 1,
+    });
+    const replies = (threads: Y.Map<Y.Map<unknown>>) => threads.get('mine')!.get('replies') as Y.Array<ReturnType<typeof reply>>;
+
+    // Bob can't change or delete Alice's comment, or post as her.
+    assert.equal(await asBob((threads) => threads.get('mine')!.set('text', 'Bob changed this')), false);
+    assert.equal(await asBob((threads) => threads.delete('mine')), false);
+    assert.equal(await asBob((threads) => postThread(threads.doc!, 'forged', aliceUser, 'Not really Alice')), false);
+    assert.equal(await asBob((threads) => postThread(threads.doc!, '__proto__', aliceUser, 'Not really Alice')), false);
+    const storedAfterProtoAttempt = new Y.Doc();
+    Y.applyUpdate(storedAfterProtoAttempt, server.collab.getState(name)!);
+    assert.equal(storedAfterProtoAttempt.getMap(THREADS_FIELD).has('__proto__'), false);
+    storedAfterProtoAttempt.destroy();
+    assert.equal(await asBob((threads) => replies(threads).push([reply(aliceUser, 'r0', 'Not really Alice')])), false);
+    assert.equal(
+      await asBob((threads) => {
+        const thread = new Y.Map<unknown>();
+        const duplicateReplies = new Y.Array<ReturnType<typeof reply>>();
+        thread.set('id', 'duplicate');
+        thread.set('author', { id: bobUser.id, name: bobUser.displayName, color: '#1c7ed6' });
+        thread.set('text', 'Bob wrote this');
+        thread.set('createdAt', Date.now());
+        thread.set('resolved', false);
+        duplicateReplies.push([reply(aliceUser, 'same-id', 'Forged'), reply(bobUser, 'same-id', 'Bob')]);
+        thread.set('replies', duplicateReplies);
+        threads.set('duplicate', thread);
+      }),
+      false,
+    );
+    assert.equal(
+      await asBob((threads) => {
+        const thread = new Y.Map<unknown>();
+        const malformedReplies = new Y.Array<unknown>();
+        thread.set('id', 'malformed');
+        thread.set('author', { id: bobUser.id, name: bobUser.displayName, color: '#1c7ed6' });
+        thread.set('text', 'Bob wrote this');
+        thread.set('createdAt', Date.now());
+        thread.set('resolved', false);
+        malformedReplies.push([{ id: 'incomplete', author: { id: bobUser.id }, text: 'Missing fields', createdAt: 1 }]);
+        thread.set('replies', malformedReplies);
+        threads.set('malformed', thread);
+      }),
+      false,
+    );
+    assert.equal(await asBob((threads) => (replies(threads) as Y.Array<unknown>).push([null])), false);
+    assert.equal(
+      await asBob((threads) => (threads as Y.Map<unknown>).set('mine', threads.get('mine')!.toJSON())),
+      false,
+    );
+    assert.equal(serverThreads(name).mine?.text, 'Alice wrote this');
+    assert.equal(serverThreads(name).forged, undefined);
+    assert.equal(serverThreads(name).duplicate, undefined);
+    assert.equal(serverThreads(name).malformed, undefined);
+
+    // He can reply, edit his own reply, start threads and resolve them.
+    assert.equal(await asBob((threads) => replies(threads).push([reply(bobUser, 'r1', 'Bob replies')])), true);
+    assert.equal(
+      await asBob((threads) =>
+        threads.doc!.transact(() => {
+          replies(threads).delete(0);
+          replies(threads).insert(0, [reply(bobUser, 'r1', 'Bob edited his reply')]);
+        }),
+      ),
+      true,
+    );
+    assert.equal(await asBob((threads) => postThread(threads.doc!, 'his', bobUser, 'Bob wrote this')), true);
+    assert.equal(await asBob((threads) => threads.get('mine')!.set('resolved', true)), true);
+    assert.deepEqual(serverThreads(name).mine?.replies.map((item) => item.text), ['Bob edited his reply']);
+    assert.equal(serverThreads(name).mine?.resolved, true);
+
+    // Alice moderates (she can edit the file), so she can delete Bob's comments, but not edit them.
+    const aliceReplies = updateReplies(aComments.provider);
+    aComments.document.getMap<Y.Map<unknown>>(THREADS_FIELD).get('his')!.set('text', 'Alice changed this');
+    await waitFor(() => aliceReplies.includes(false));
+    assert.equal(serverThreads(name).his?.text, 'Bob wrote this');
+    aComments.destroy();
+
+    const moderator = connect(server, alice, name);
+    await moderator.synced;
+    const threads = moderator.document.getMap<Y.Map<unknown>>(THREADS_FIELD);
+    moderator.document.transact(() => {
+      threads.delete('his');
+      (threads.get('mine')!.get('replies') as Y.Array<unknown>).delete(0);
+    });
+    await waitFor(() => serverThreads(name).his === undefined && serverThreads(name).mine?.replies.length === 0);
+    moderator.destroy();
+  });
+
+  it('refuses comment changes that would apply to edits the server does not have yet', async () => {
+    const aliceUser = { id: 'alice-id', displayName: 'Alice' };
+    const doc = new Y.Doc();
+    postThread(doc, 'a1', aliceUser, 'First');
+    // An update with no new content, only deletes of Alice's next edits.
+    const future = new Y.Doc();
+    Y.applyUpdate(future, Y.encodeStateAsUpdate(doc));
+    future.clientID = doc.clientID;
+    postThread(future, 'a2', aliceUser, 'Second');
+    future.getMap(THREADS_FIELD).delete('a2');
+    const deletesOnly = Y.encodeStateAsUpdate(future, Y.encodeStateVector(future));
+    assert.equal(commentsUpdateAllowed(doc, deletesOnly, 'bob-id', false), false);
+
+    // Alice's own next comment is still fine.
+    const next = new Y.Doc();
+    Y.applyUpdate(next, Y.encodeStateAsUpdate(doc));
+    next.clientID = doc.clientID;
+    const vector = Y.encodeStateVector(doc);
+    postThread(next, 'a2', aliceUser, 'Second');
+    assert.equal(commentsUpdateAllowed(doc, Y.encodeStateAsUpdate(next, vector), 'alice-id', false), true);
+  });
+
+  it('checks every pre-existing duplicate reply before authorizing an edit', () => {
+    const makeReply = (id: string, authorId: string, text: string) => ({
+      id,
+      author: { id: authorId, name: authorId, color: '#1c7ed6' },
+      text,
+      createdAt: 1,
+    });
+    const document = new Y.Doc();
+    const thread = new Y.Map<unknown>();
+    const replies = new Y.Array<ReturnType<typeof makeReply>>();
+    thread.set('id', 'mine');
+    thread.set('author', { id: 'alice-id', name: 'Alice', color: '#1c7ed6' });
+    thread.set('text', 'Alice wrote this');
+    thread.set('createdAt', 1);
+    thread.set('resolved', false);
+    replies.push([makeReply('duplicate', 'alice-id', 'Alice reply'), makeReply('duplicate', 'bob-id', 'Bob reply')]);
+    thread.set('replies', replies);
+    document.getMap(THREADS_FIELD).set('mine', thread);
+    assert.equal(
+      commentsUpdateAllowed(document, Y.encodeStateAsUpdate(document, Y.encodeStateVector(document)), 'bob-id', false),
+      false,
+    );
+
+    const changed = new Y.Doc();
+    Y.applyUpdate(changed, Y.encodeStateAsUpdate(document));
+    const changedReplies = changed
+      .getMap<Y.Map<unknown>>(THREADS_FIELD)
+      .get('mine')!
+      .get('replies') as Y.Array<ReturnType<typeof makeReply>>;
+    changed.transact(() => {
+      changedReplies.delete(0);
+      changedReplies.insert(0, [makeReply('duplicate', 'alice-id', 'Forged Alice reply')]);
+    });
+    const update = Y.encodeStateAsUpdate(changed, Y.encodeStateVector(document));
+    assert.equal(commentsUpdateAllowed(document, update, 'bob-id', false), false);
+    document.destroy();
+    changed.destroy();
   });
 
   it('denies documents the user cannot access', async () => {
@@ -179,6 +379,48 @@ describe('collaboration', () => {
 
     a.destroy();
     b.destroy();
+  });
+
+  it('applies access changes made while someone is connecting', async () => {
+    // Holds up loading documents, so that access can change between authentication and the connection being set up.
+    let release = () => {};
+    let loading = false;
+    const gate = {
+      async afterLoadDocument() {
+        loading = true;
+        await new Promise<void>((resolve) => (release = resolve));
+        loading = false;
+      },
+    };
+    server.collab.hocuspocus.configuration.extensions.push(gate);
+    try {
+      const file = await newFile('code');
+      const { data } = await alice.post(`/api/files/${file.id}/members`, { username: 'bob', role: 'viewer' });
+      const bobId = memberId(data.members, 'bob');
+
+      const promoted = connect(server, bob, file.id);
+      const promotedNotices = notices(promoted.provider);
+      await waitFor(() => loading);
+      await alice.patch(`/api/files/${file.id}/members/${bobId}`, { role: 'editor' });
+      release();
+      await promoted.synced;
+      await waitFor(() => promotedNotices.includes('access'));
+      assert.deepEqual(connections(file.id), { bob: 'write' });
+      promoted.destroy();
+      await waitFor(() => !server.collab.hocuspocus.documents.get(file.id));
+
+      const removed = connect(server, bob, file.id);
+      const bobNotices = notices(removed.provider);
+      await waitFor(() => loading);
+      await alice.delete(`/api/files/${file.id}/members/${bobId}`);
+      release();
+      await waitFor(() => bobNotices.includes('access'));
+      await waitFor(() => !connections(file.id).bob);
+      removed.destroy();
+    } finally {
+      server.collab.hocuspocus.configuration.extensions.splice(server.collab.hocuspocus.configuration.extensions.indexOf(gate), 1);
+      release();
+    }
   });
 
   it('disconnects people who lose access', async () => {
@@ -289,5 +531,33 @@ describe('collaboration', () => {
 
     b.destroy();
     bWorkspace.destroy();
+  });
+
+  it('keeps the pages and components of a trashed workspace read-only, even for the owner', async () => {
+    const workspace = await newFile('workspace');
+    const page = (await alice.post('/api/files', { type: 'page', workspaceId: workspace.id })).data.file;
+    const component = (await alice.post('/api/files', { type: 'component', workspaceId: workspace.id })).data.file;
+    const a = connect(server, alice, page.id);
+    const aComponent = connect(server, alice, component.id);
+    await Promise.all([a.synced, aComponent.synced]);
+    assert.deepEqual(connections(page.id), { alice: 'write' });
+
+    await alice.post(`/api/files/${workspace.id}/trash`);
+    assert.deepEqual(connections(page.id), { alice: 'read' });
+    assert.deepEqual(connections(component.id), { alice: 'read' });
+    const reopened = connect(server, alice, page.id);
+    await reopened.synced;
+    assert.deepEqual(connections(page.id), { alice: 'read' });
+    assert.equal((await alice.patch(`/api/files/${page.id}`, { title: 'Changed' })).status, 400);
+    assert.equal((await alice.post(`/api/files/${page.id}/trash`)).status, 400);
+
+    await alice.post(`/api/files/${workspace.id}/restore`);
+    assert.deepEqual(connections(page.id), { alice: 'write' });
+    assert.deepEqual(connections(component.id), { alice: 'write' });
+    assert.equal((await alice.patch(`/api/files/${page.id}`, { title: 'Changed' })).status, 200);
+
+    a.destroy();
+    aComponent.destroy();
+    reopened.destroy();
   });
 });
