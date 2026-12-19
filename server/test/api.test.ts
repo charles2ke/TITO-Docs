@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
+import { promisify } from 'node:util';
 import { RateLimiter } from '../http.ts';
 import { Client, startTestServer, type TestServer } from './helpers.ts';
 
@@ -65,6 +67,26 @@ describe('auth', () => {
       (await otherDevice.post('/api/auth/login', { username: 'erin', password: 'even better horse' })).status,
       200,
     );
+  });
+
+  it('lets the server admin reset a forgotten password', async () => {
+    const frank = await Client.register(server.url, 'frank');
+    const run = (...args: string[]) =>
+      promisify(execFile)(process.execPath, ['server/reset-password.ts', ...args], {
+        env: { ...process.env, DATA_DIR: server.dataDir },
+      });
+    const { stdout } = await run('frank');
+    const password = /New password for frank: (\S+)/.exec(stdout)?.[1];
+    assert.ok(password, stdout);
+    assert.equal((await frank.get('/api/auth/me')).data.user, null);
+    const client = new Client(server.url);
+    assert.equal((await client.post('/api/auth/login', { username: 'frank', password: 'correct horse battery' })).status, 401);
+    assert.equal((await client.post('/api/auth/login', { username: 'frank', password })).status, 200);
+    await assert.rejects(run('nobody'), (error: { code: number; stderr: string }) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /no account called "nobody"/);
+      return true;
+    });
   });
 
   it('blocks cross-origin writes', async () => {

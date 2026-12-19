@@ -15,6 +15,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p server/tsconfig.json",
     "test": "node --test --test-concurrency=1 --test-force-exit \"server/test/*.test.ts\"",
     "test:e2e": "playwright test",
+    "reset-password": "node server/reset-password.ts",
     "screenshots": "playwright test --config playwright.screenshots.config.ts"
   },
   "dependencies": {
