@@ -40,9 +40,22 @@ function validThreads(threads: Y.Map<unknown>): boolean {
       return false;
     }
     const replies = value.get('replies');
-    if (!(replies instanceof Y.Array) || replies.toArray().some((reply) => !isReply(reply))) return false;
+    if (!(replies instanceof Y.Array)) return false;
+    const replyIds = new Set<string>();
+    for (const reply of replies.toArray()) {
+      if (!isReply(reply)) return false;
+      const replyId = reply.id as string;
+      if (replyIds.has(replyId)) return false;
+      replyIds.add(replyId);
+    }
   }
   return true;
+}
+
+function snapshotThreads(threads: Y.Map<unknown>): Map<string, Json> {
+  const snapshots = new Map<string, Json>();
+  for (const [id, thread] of threads) snapshots.set(id, (thread as Y.Map<unknown>).toJSON() as Json);
+  return snapshots;
 }
 
 function groupById(replies: Json[]): Map<string, Json[]> {
@@ -110,27 +123,26 @@ export function commentsUpdateAllowed(document: Y.Doc, update: Uint8Array, userI
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(document));
     const beforeThreads = copy.getMap(THREADS_FIELD);
     if (!validThreads(beforeThreads)) return false;
-    const before = beforeThreads.toJSON() as Json;
+    const before = snapshotThreads(beforeThreads);
     Y.applyUpdate(copy, update);
     // Changes that depend on edits the server doesn't have yet (such as deletes of someone's next comment) would be
     // applied later, unchecked. The app only sends changes on top of what it got from the server, so refuse them.
     if (copy.store.pendingStructs || copy.store.pendingDs) return false;
     const afterThreads = copy.getMap(THREADS_FIELD);
     if (!validThreads(afterThreads)) return false;
-    const after = afterThreads.toJSON() as Json;
+    const after = snapshotThreads(afterThreads);
 
-    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const old = before[id];
-      const next = after[id];
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+      const old = before.get(id);
+      const next = after.get(id);
       if (isDeepStrictEqual(old, next)) continue;
       if (!isObject(next)) {
         // A deleted thread (with its replies).
         if (authorId(old) !== userId && !moderator) return false;
       } else if (!isObject(old)) {
         // A new thread.
-        if (old !== undefined || authorId(next) !== userId || next.id !== id) return false;
+        if (authorId(next) !== userId || next.id !== id) return false;
         const replies = repliesOf(next);
-        if (new Set(replies.map((reply) => reply.id)).size !== replies.length) return false;
         if (replies.some((reply) => authorId(reply) !== userId)) return false;
       } else if (!threadChangeAllowed(old, next, userId, moderator)) {
         return false;

@@ -186,6 +186,11 @@ describe('collaboration', () => {
     assert.equal(await asBob((threads) => threads.get('mine')!.set('text', 'Bob changed this')), false);
     assert.equal(await asBob((threads) => threads.delete('mine')), false);
     assert.equal(await asBob((threads) => postThread(threads.doc!, 'forged', aliceUser, 'Not really Alice')), false);
+    assert.equal(await asBob((threads) => postThread(threads.doc!, '__proto__', aliceUser, 'Not really Alice')), false);
+    const storedAfterProtoAttempt = new Y.Doc();
+    Y.applyUpdate(storedAfterProtoAttempt, server.collab.getState(name)!);
+    assert.equal(storedAfterProtoAttempt.getMap(THREADS_FIELD).has('__proto__'), false);
+    storedAfterProtoAttempt.destroy();
     assert.equal(await asBob((threads) => replies(threads).push([reply(aliceUser, 'r0', 'Not really Alice')])), false);
     assert.equal(
       await asBob((threads) => {
@@ -301,6 +306,10 @@ describe('collaboration', () => {
     replies.push([makeReply('duplicate', 'alice-id', 'Alice reply'), makeReply('duplicate', 'bob-id', 'Bob reply')]);
     thread.set('replies', replies);
     document.getMap(THREADS_FIELD).set('mine', thread);
+    assert.equal(
+      commentsUpdateAllowed(document, Y.encodeStateAsUpdate(document, Y.encodeStateVector(document)), 'bob-id', false),
+      false,
+    );
 
     const changed = new Y.Doc();
     Y.applyUpdate(changed, Y.encodeStateAsUpdate(document));
