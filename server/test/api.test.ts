@@ -285,6 +285,21 @@ describe('components', () => {
     assert.deepEqual(pages.map((file: { id: string }) => file.id), [page.id]);
     assert.equal((await alice.patch(`/api/files/${page.id}`, { parentId: component.id })).status, 400);
   });
+
+  it('uses workspace roles to manage workspace components', async () => {
+    const workspace = await createFile(alice, { type: 'workspace' });
+    await alice.post(`/api/files/${workspace.id}/members`, { username: 'bob', role: 'editor' });
+    const first = await createFile(bob, { type: 'component', workspaceId: workspace.id });
+    const second = await createFile(bob, { type: 'component', workspaceId: workspace.id });
+    const members = (await alice.get(`/api/files/${workspace.id}/sharing`)).data.members;
+    const bobId = members.find((member: { user: { username: string } }) => member.user.username === 'bob')!.user.id;
+    await alice.patch(`/api/files/${workspace.id}/members/${bobId}`, { role: 'viewer' });
+
+    assert.equal((await bob.post(`/api/files/${first.id}/trash`)).status, 403);
+    assert.equal((await bob.delete(`/api/files/${second.id}`)).status, 403);
+    assert.equal((await alice.post(`/api/files/${first.id}/trash`)).status, 200);
+    assert.equal((await alice.delete(`/api/files/${second.id}`)).status, 200);
+  });
 });
 
 describe('versions', () => {

@@ -64,6 +64,7 @@ const postThread = (doc: Y.Doc, id: string, user: { id: string; displayName: str
     thread.set('id', id);
     thread.set('author', { id: user.id, name: user.displayName, color: '#1c7ed6' });
     thread.set('text', text);
+    thread.set('createdAt', Date.now());
     thread.set('resolved', false);
     thread.set('replies', new Y.Array());
     doc.getMap(THREADS_FIELD).set(id, thread);
@@ -186,8 +187,45 @@ describe('collaboration', () => {
     assert.equal(await asBob((threads) => threads.delete('mine')), false);
     assert.equal(await asBob((threads) => postThread(threads.doc!, 'forged', aliceUser, 'Not really Alice')), false);
     assert.equal(await asBob((threads) => replies(threads).push([reply(aliceUser, 'r0', 'Not really Alice')])), false);
+    assert.equal(
+      await asBob((threads) => {
+        const thread = new Y.Map<unknown>();
+        const duplicateReplies = new Y.Array<ReturnType<typeof reply>>();
+        thread.set('id', 'duplicate');
+        thread.set('author', { id: bobUser.id, name: bobUser.displayName, color: '#1c7ed6' });
+        thread.set('text', 'Bob wrote this');
+        thread.set('createdAt', Date.now());
+        thread.set('resolved', false);
+        duplicateReplies.push([reply(aliceUser, 'same-id', 'Forged'), reply(bobUser, 'same-id', 'Bob')]);
+        thread.set('replies', duplicateReplies);
+        threads.set('duplicate', thread);
+      }),
+      false,
+    );
+    assert.equal(
+      await asBob((threads) => {
+        const thread = new Y.Map<unknown>();
+        const malformedReplies = new Y.Array<unknown>();
+        thread.set('id', 'malformed');
+        thread.set('author', { id: bobUser.id, name: bobUser.displayName, color: '#1c7ed6' });
+        thread.set('text', 'Bob wrote this');
+        thread.set('createdAt', Date.now());
+        thread.set('resolved', false);
+        malformedReplies.push([{ id: 'incomplete', author: { id: bobUser.id }, text: 'Missing fields', createdAt: 1 }]);
+        thread.set('replies', malformedReplies);
+        threads.set('malformed', thread);
+      }),
+      false,
+    );
+    assert.equal(await asBob((threads) => (replies(threads) as Y.Array<unknown>).push([null])), false);
+    assert.equal(
+      await asBob((threads) => (threads as Y.Map<unknown>).set('mine', threads.get('mine')!.toJSON())),
+      false,
+    );
     assert.equal(serverThreads(name).mine?.text, 'Alice wrote this');
     assert.equal(serverThreads(name).forged, undefined);
+    assert.equal(serverThreads(name).duplicate, undefined);
+    assert.equal(serverThreads(name).malformed, undefined);
 
     // He can reply, edit his own reply, start threads and resolve them.
     assert.equal(await asBob((threads) => replies(threads).push([reply(bobUser, 'r1', 'Bob replies')])), true);
@@ -243,6 +281,41 @@ describe('collaboration', () => {
     const vector = Y.encodeStateVector(doc);
     postThread(next, 'a2', aliceUser, 'Second');
     assert.equal(commentsUpdateAllowed(doc, Y.encodeStateAsUpdate(next, vector), 'alice-id', false), true);
+  });
+
+  it('checks every pre-existing duplicate reply before authorizing an edit', () => {
+    const makeReply = (id: string, authorId: string, text: string) => ({
+      id,
+      author: { id: authorId, name: authorId, color: '#1c7ed6' },
+      text,
+      createdAt: 1,
+    });
+    const document = new Y.Doc();
+    const thread = new Y.Map<unknown>();
+    const replies = new Y.Array<ReturnType<typeof makeReply>>();
+    thread.set('id', 'mine');
+    thread.set('author', { id: 'alice-id', name: 'Alice', color: '#1c7ed6' });
+    thread.set('text', 'Alice wrote this');
+    thread.set('createdAt', 1);
+    thread.set('resolved', false);
+    replies.push([makeReply('duplicate', 'alice-id', 'Alice reply'), makeReply('duplicate', 'bob-id', 'Bob reply')]);
+    thread.set('replies', replies);
+    document.getMap(THREADS_FIELD).set('mine', thread);
+
+    const changed = new Y.Doc();
+    Y.applyUpdate(changed, Y.encodeStateAsUpdate(document));
+    const changedReplies = changed
+      .getMap<Y.Map<unknown>>(THREADS_FIELD)
+      .get('mine')!
+      .get('replies') as Y.Array<ReturnType<typeof makeReply>>;
+    changed.transact(() => {
+      changedReplies.delete(0);
+      changedReplies.insert(0, [makeReply('duplicate', 'alice-id', 'Forged Alice reply')]);
+    });
+    const update = Y.encodeStateAsUpdate(changed, Y.encodeStateVector(document));
+    assert.equal(commentsUpdateAllowed(document, update, 'bob-id', false), false);
+    document.destroy();
+    changed.destroy();
   });
 
   it('denies documents the user cannot access', async () => {
@@ -317,10 +390,12 @@ describe('collaboration', () => {
       const bobId = memberId(data.members, 'bob');
 
       const promoted = connect(server, bob, file.id);
+      const promotedNotices = notices(promoted.provider);
       await waitFor(() => loading);
       await alice.patch(`/api/files/${file.id}/members/${bobId}`, { role: 'editor' });
       release();
       await promoted.synced;
+      await waitFor(() => promotedNotices.includes('access'));
       assert.deepEqual(connections(file.id), { bob: 'write' });
       promoted.destroy();
       await waitFor(() => !server.collab.hocuspocus.documents.get(file.id));

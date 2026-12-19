@@ -10,32 +10,84 @@ type Json = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const authorId = (value: unknown): unknown => (isObject(value) && isObject(value.author) ? value.author.id : undefined);
-const repliesOf = (thread: Json): Json[] => (Array.isArray(thread.replies) ? thread.replies.filter(isObject) : []);
+const isAuthor = (value: unknown): boolean =>
+  isObject(value) &&
+  typeof value.id === 'string' &&
+  value.id.length > 0 &&
+  typeof value.name === 'string' &&
+  typeof value.color === 'string';
+const isReply = (value: unknown): value is Json =>
+  isObject(value) &&
+  typeof value.id === 'string' &&
+  value.id.length > 0 &&
+  isAuthor(value.author) &&
+  typeof value.text === 'string' &&
+  typeof value.createdAt === 'number' &&
+  Number.isFinite(value.createdAt);
+const repliesOf = (thread: Json): Json[] => thread.replies as Json[];
 
-function countIds(replies: Json[]): Map<unknown, number> {
-  const counts = new Map<unknown, number>();
-  for (const reply of replies) counts.set(reply.id, (counts.get(reply.id) ?? 0) + 1);
-  return counts;
+function validThreads(threads: Y.Map<unknown>): boolean {
+  for (const [id, value] of threads) {
+    if (!(value instanceof Y.Map)) return false;
+    if (
+      value.get('id') !== id ||
+      !isAuthor(value.get('author')) ||
+      typeof value.get('text') !== 'string' ||
+      typeof value.get('createdAt') !== 'number' ||
+      !Number.isFinite(value.get('createdAt')) ||
+      typeof value.get('resolved') !== 'boolean'
+    ) {
+      return false;
+    }
+    const replies = value.get('replies');
+    if (!(replies instanceof Y.Array) || replies.toArray().some((reply) => !isReply(reply))) return false;
+  }
+  return true;
+}
+
+function groupById(replies: Json[]): Map<string, Json[]> {
+  const groups = new Map<string, Json[]>();
+  for (const reply of replies) {
+    const id = reply.id as string;
+    groups.set(id, [...(groups.get(id) ?? []), reply]);
+  }
+  return groups;
+}
+
+function withoutText(reply: Json): Json {
+  const { text: _text, ...fields } = reply;
+  return fields;
 }
 
 function repliesAllowed(before: Json[], after: Json[], userId: string, moderator: boolean): boolean {
-  const beforeById = new Map(before.map((reply) => [reply.id, reply]));
-  const afterById = new Map(after.map((reply) => [reply.id, reply]));
-  const beforeCounts = countIds(before);
-  for (const [id, count] of countIds(after)) {
-    if (count > Math.max(1, beforeCounts.get(id) ?? 0)) return false;
+  const beforeById = groupById(before);
+  const afterById = groupById(after);
+  for (const [id, replies] of afterById) {
+    if (replies.length > Math.max(1, beforeById.get(id)?.length ?? 0)) return false;
   }
-  for (const [id, reply] of beforeById) {
-    if (!afterById.has(id) && authorId(reply) !== userId && !moderator) return false;
-  }
-  for (const [id, reply] of afterById) {
-    const old = beforeById.get(id);
-    if (!old) {
-      if (authorId(reply) !== userId) return false;
-    } else if (!isDeepStrictEqual(old, reply)) {
-      // Editing a reply replaces it with a copy that has new text.
-      if (authorId(old) !== userId || !isDeepStrictEqual({ ...old, text: null }, { ...reply, text: null })) return false;
+  for (const [id, oldReplies] of beforeById) {
+    const unmatched = [...(afterById.get(id) ?? [])];
+    const removed: Json[] = [];
+    for (const old of oldReplies) {
+      const unchanged = unmatched.findIndex((reply) => isDeepStrictEqual(old, reply));
+      if (unchanged !== -1) {
+        unmatched.splice(unchanged, 1);
+      } else {
+        removed.push(old);
+      }
     }
+    const edits = Math.min(removed.length, unmatched.length);
+    for (let index = 0; index < edits; index++) {
+      if (authorId(removed[index]) !== userId || !isDeepStrictEqual(withoutText(removed[index]!), withoutText(unmatched[index]!))) {
+        return false;
+      }
+    }
+    if (removed.slice(edits).some((reply) => authorId(reply) !== userId && !moderator)) return false;
+    unmatched.splice(0, edits);
+    if (unmatched.some((reply) => authorId(reply) !== userId)) return false;
+  }
+  for (const [id, replies] of afterById) {
+    if (!beforeById.has(id) && replies.some((reply) => authorId(reply) !== userId)) return false;
   }
   return true;
 }
@@ -54,36 +106,40 @@ function threadChangeAllowed(before: Json, after: Json, userId: string, moderato
 /** Whether applying `update` to a comments document only makes changes that `userId` is allowed to make. */
 export function commentsUpdateAllowed(document: Y.Doc, update: Uint8Array, userId: string, moderator: boolean): boolean {
   const copy = new Y.Doc();
-  Y.applyUpdate(copy, Y.encodeStateAsUpdate(document));
-  const before = copy.getMap(THREADS_FIELD).toJSON() as Json;
   try {
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(document));
+    const beforeThreads = copy.getMap(THREADS_FIELD);
+    if (!validThreads(beforeThreads)) return false;
+    const before = beforeThreads.toJSON() as Json;
     Y.applyUpdate(copy, update);
+    // Changes that depend on edits the server doesn't have yet (such as deletes of someone's next comment) would be
+    // applied later, unchecked. The app only sends changes on top of what it got from the server, so refuse them.
+    if (copy.store.pendingStructs || copy.store.pendingDs) return false;
+    const afterThreads = copy.getMap(THREADS_FIELD);
+    if (!validThreads(afterThreads)) return false;
+    const after = afterThreads.toJSON() as Json;
+
+    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const old = before[id];
+      const next = after[id];
+      if (isDeepStrictEqual(old, next)) continue;
+      if (!isObject(next)) {
+        // A deleted thread (with its replies).
+        if (authorId(old) !== userId && !moderator) return false;
+      } else if (!isObject(old)) {
+        // A new thread.
+        if (old !== undefined || authorId(next) !== userId || next.id !== id) return false;
+        const replies = repliesOf(next);
+        if (new Set(replies.map((reply) => reply.id)).size !== replies.length) return false;
+        if (replies.some((reply) => authorId(reply) !== userId)) return false;
+      } else if (!threadChangeAllowed(old, next, userId, moderator)) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
-  }
-  // Changes that depend on edits the server doesn't have yet (such as deletes of someone's next comment) would be
-  // applied later, unchecked. The app only sends changes on top of what it got from the server, so refuse them.
-  if (copy.store.pendingStructs || copy.store.pendingDs) {
+  } finally {
     copy.destroy();
-    return false;
   }
-  const after = copy.getMap(THREADS_FIELD).toJSON() as Json;
-  copy.destroy();
-
-  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    const old = before[id];
-    const next = after[id];
-    if (isDeepStrictEqual(old, next)) continue;
-    if (!isObject(next)) {
-      // A deleted thread (with its replies).
-      if (authorId(old) !== userId && !moderator) return false;
-    } else if (!isObject(old)) {
-      // A new thread.
-      if (old !== undefined || authorId(next) !== userId || next.id !== id) return false;
-      if (repliesOf(next).some((reply) => authorId(reply) !== userId)) return false;
-    } else if (!threadChangeAllowed(old, next, userId, moderator)) {
-      return false;
-    }
-  }
-  return true;
 }

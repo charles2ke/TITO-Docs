@@ -231,6 +231,7 @@ test('keeps the pages and components of a trashed workspace read-only', async ({
   const href = await card.getByRole('link', { name: 'Open in full view' }).getAttribute('href');
   await page.goto(href!);
   await expect(page.getByRole('alert').filter({ hasText: 'The workspace of this component is in the trash' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'File name' })).not.toBeEditable();
   await expect(page.getByRole('textbox', { name: 'Task' })).toHaveValue('Book the venue');
   await expect(page.getByRole('textbox', { name: 'Task' })).not.toBeEditable();
   await snap(page, 'loop-trashed-workspace-component');

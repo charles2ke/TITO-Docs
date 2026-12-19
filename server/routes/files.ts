@@ -71,10 +71,10 @@ function requireAtLeast(role: Role, minimum: Role, message?: string): void {
   if (!atLeast(role, minimum)) throw forbidden(message);
 }
 
-/** Who may trash, restore or delete a file: owners, or workspace editors for pages. */
+/** Who may trash, restore or delete a file: owners, or workspace editors for pages and workspace components. */
 function requireManage(loaded: Loaded): void {
   const { file, role, user } = loaded;
-  if (file.type === 'page') return requireAtLeast(role, 'editor');
+  if (file.type === 'page' || (file.type === 'component' && file.workspace_id)) return requireAtLeast(role, 'editor');
   if (file.owner_id !== user.id) throw forbidden('Only the owner can do that.');
 }
 

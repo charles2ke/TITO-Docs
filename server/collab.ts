@@ -112,10 +112,10 @@ export function createCollab(db: DB, config: Config): Collab {
       pending.delete(entry);
       const file = getFile(db, entry.fileId);
       const access = file && documentAccess(db, context.user.id, file, entry.kind);
+      connection.sendStateless(JSON.stringify({ type: 'access' } satisfies StatelessMessage));
       if (access) {
         connection.readOnly = access.readOnly;
       } else {
-        connection.sendStateless(JSON.stringify({ type: 'access' } satisfies StatelessMessage));
         connection.close();
       }
     },
