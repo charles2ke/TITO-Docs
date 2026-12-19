@@ -276,6 +276,46 @@ describe('collaboration', () => {
     b.destroy();
   });
 
+  it('applies access changes made while someone is connecting', async () => {
+    // Holds up loading documents, so that access can change between authentication and the connection being set up.
+    let release = () => {};
+    let loading = false;
+    const gate = {
+      async afterLoadDocument() {
+        loading = true;
+        await new Promise<void>((resolve) => (release = resolve));
+        loading = false;
+      },
+    };
+    server.collab.hocuspocus.configuration.extensions.push(gate);
+    try {
+      const file = await newFile('code');
+      const { data } = await alice.post(`/api/files/${file.id}/members`, { username: 'bob', role: 'viewer' });
+      const bobId = memberId(data.members, 'bob');
+
+      const promoted = connect(server, bob, file.id);
+      await waitFor(() => loading);
+      await alice.patch(`/api/files/${file.id}/members/${bobId}`, { role: 'editor' });
+      release();
+      await promoted.synced;
+      assert.deepEqual(connections(file.id), { bob: 'write' });
+      promoted.destroy();
+      await waitFor(() => !server.collab.hocuspocus.documents.get(file.id));
+
+      const removed = connect(server, bob, file.id);
+      const bobNotices = notices(removed.provider);
+      await waitFor(() => loading);
+      await alice.delete(`/api/files/${file.id}/members/${bobId}`);
+      release();
+      await waitFor(() => bobNotices.includes('access'));
+      await waitFor(() => !connections(file.id).bob);
+      removed.destroy();
+    } finally {
+      server.collab.hocuspocus.configuration.extensions.splice(server.collab.hocuspocus.configuration.extensions.indexOf(gate), 1);
+      release();
+    }
+  });
+
   it('disconnects people who lose access', async () => {
     const file = await newFile('doc');
     await alice.put(`/api/files/${file.id}/sharing`, { linkAccess: 'edit' });
