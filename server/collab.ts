@@ -1,8 +1,9 @@
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { Hocuspocus, type WebSocketLike } from '@hocuspocus/server';
+import { Hocuspocus, type Connection, type WebSocketLike } from '@hocuspocus/server';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import * as Y from 'yjs';
+import { commentsUpdateAllowed } from './comments.ts';
 import type { Config } from './config.ts';
 import { transaction, type DB } from './db.ts';
 import { isAllowedOrigin, sessionFromCookieHeader } from './http.ts';
@@ -27,6 +28,8 @@ export interface CollabContext {
 
 const AUTO_VERSION_INTERVAL_MS = 10 * 60 * 1000;
 const HEARTBEAT_MS = 25_000;
+/** The y-protocols sync message that only carries a state vector, not changes. */
+const SYNC_STEP_1 = 0;
 
 /** Hocuspocus logs hook errors that have a message; expected denials are not worth logging. */
 const denied = (reason: string): Error => Object.assign(new Error(), { reason });
@@ -68,6 +71,8 @@ export interface Collab {
 }
 
 export function createCollab(db: DB, config: Config): Collab {
+  /** Connections whose current message broke the comment rules (they are read-only until it has been handled). */
+  const refused = new WeakSet<Connection>();
   const hocuspocus = new Hocuspocus<CollabContext>({
     name: 'titodocs',
     quiet: true,
@@ -80,6 +85,27 @@ export function createCollab(db: DB, config: Config): Collab {
       const access = parsed && file && context.user ? documentAccess(db, context.user.id, file, parsed.kind) : null;
       if (!access) throw denied('forbidden');
       connectionConfig.readOnly = access.readOnly;
+    },
+
+    // Comment rules are checked here too, so that a modified client cannot break them. A change that breaks them is
+    // refused like a change from someone who may only read: it is not applied, and the client is told so.
+    async beforeSync({ documentName, document, connection, context, type, payload }) {
+      if (type === SYNC_STEP_1 || connection.readOnly || parseDocName(documentName)?.kind !== 'comments') return;
+      const file = getFile(db, parseDocName(documentName)!.fileId);
+      const moderator = !!file && canEdit(getRole(db, context.user.id, file));
+      if (!commentsUpdateAllowed(document, payload, context.user.id, moderator)) {
+        connection.readOnly = true;
+        refused.add(connection);
+      }
+    },
+
+    async afterHandleMessage({ documentName, connection, context }) {
+      if (!refused.delete(connection)) return;
+      const parsed = parseDocName(documentName);
+      const file = parsed && getFile(db, parsed.fileId);
+      const access = parsed && file ? documentAccess(db, context.user.id, file, parsed.kind) : null;
+      if (access) connection.readOnly = access.readOnly;
+      else connection.close();
     },
 
     async onLoadDocument({ documentName }) {

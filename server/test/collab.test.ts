@@ -54,6 +54,28 @@ const notices = (provider: HocuspocusProvider) => {
   return types;
 };
 
+const userOf = async (client: Client): Promise<{ id: string; displayName: string }> => (await client.get('/api/auth/me')).data.user;
+
+/** Starts a comment thread the way the app does. */
+const postThread = (doc: Y.Doc, id: string, user: { id: string; displayName: string }, text: string) => {
+  const thread = new Y.Map<unknown>();
+  doc.transact(() => {
+    thread.set('id', id);
+    thread.set('author', { id: user.id, name: user.displayName, color: '#1c7ed6' });
+    thread.set('text', text);
+    thread.set('resolved', false);
+    thread.set('replies', new Y.Array());
+    doc.getMap(THREADS_FIELD).set(id, thread);
+  });
+};
+
+/** The comment threads the server has, as plain objects. */
+const serverThreads = (name: string) => {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, server.collab.getState(name)!);
+  return copy.getMap(THREADS_FIELD).toJSON() as Record<string, { text: string; resolved: boolean; replies: { id: string; text: string }[] }>;
+};
+
 const memberId = (members: { user: { id: string; username: string } }[], username: string) =>
   members.find((member) => member.user.username === username)!.user.id;
 
@@ -115,8 +137,8 @@ describe('collaboration', () => {
     assert.equal(bComments.provider.authorizedScope, 'read-write');
 
     b.document.getText(CODE_FIELD).insert(0, 'vandalism');
-    bComments.document.getMap(THREADS_FIELD).set('t1', 'Looks good');
-    await waitFor(() => aComments.document.getMap(THREADS_FIELD).get('t1') === 'Looks good');
+    postThread(bComments.document, 't1', await userOf(bob), 'Looks good');
+    await waitFor(() => aComments.document.getMap<Y.Map<unknown>>(THREADS_FIELD).get('t1')?.get('text') === 'Looks good');
     a.document.getText(CODE_FIELD).insert(0, 'legit');
     await waitFor(() => b.document.getText(CODE_FIELD).toString().includes('legit'));
     assert.equal(a.document.getText(CODE_FIELD).toString(), 'legit');
@@ -125,6 +147,79 @@ describe('collaboration', () => {
     assert.equal(serverCopy.getText(CODE_FIELD).toString(), 'legit');
 
     for (const connection of [a, b, aComments, bComments]) connection.destroy();
+  });
+
+  it('enforces the comment rules on the server', async () => {
+    const file = await newFile('doc');
+    await alice.post(`/api/files/${file.id}/members`, { username: 'bob', role: 'commenter' });
+    const [aliceUser, bobUser] = await Promise.all([userOf(alice), userOf(bob)]);
+    const name = commentsDocName(file.id);
+    const aComments = connect(server, alice, name);
+    await aComments.synced;
+    postThread(aComments.document, 'mine', aliceUser, 'Alice wrote this');
+    await waitFor(() => serverThreads(name).mine?.text === 'Alice wrote this');
+
+    /** Makes a change as Bob, from a fresh connection, and resolves with whether the server applied it. */
+    const asBob = async (change: (threads: Y.Map<Y.Map<unknown>>) => void): Promise<boolean> => {
+      const connection = connect(server, bob, name);
+      await connection.synced;
+      const replies = updateReplies(connection.provider);
+      change(connection.document.getMap(THREADS_FIELD));
+      await waitFor(() => replies.length > 0);
+      // Refused changes leave Bob's access as it was.
+      assert.equal(connections(name).bob, 'write');
+      connection.destroy();
+      await waitFor(() => !connections(name).bob);
+      return replies.every(Boolean);
+    };
+    const reply = (author: { id: string; displayName: string }, id: string, text: string) => ({
+      id,
+      author: { id: author.id, name: author.displayName, color: '#1c7ed6' },
+      text,
+      createdAt: 1,
+    });
+    const replies = (threads: Y.Map<Y.Map<unknown>>) => threads.get('mine')!.get('replies') as Y.Array<ReturnType<typeof reply>>;
+
+    // Bob can't change or delete Alice's comment, or post as her.
+    assert.equal(await asBob((threads) => threads.get('mine')!.set('text', 'Bob changed this')), false);
+    assert.equal(await asBob((threads) => threads.delete('mine')), false);
+    assert.equal(await asBob((threads) => postThread(threads.doc!, 'forged', aliceUser, 'Not really Alice')), false);
+    assert.equal(await asBob((threads) => replies(threads).push([reply(aliceUser, 'r0', 'Not really Alice')])), false);
+    assert.equal(serverThreads(name).mine?.text, 'Alice wrote this');
+    assert.equal(serverThreads(name).forged, undefined);
+
+    // He can reply, edit his own reply, start threads and resolve them.
+    assert.equal(await asBob((threads) => replies(threads).push([reply(bobUser, 'r1', 'Bob replies')])), true);
+    assert.equal(
+      await asBob((threads) =>
+        threads.doc!.transact(() => {
+          replies(threads).delete(0);
+          replies(threads).insert(0, [reply(bobUser, 'r1', 'Bob edited his reply')]);
+        }),
+      ),
+      true,
+    );
+    assert.equal(await asBob((threads) => postThread(threads.doc!, 'his', bobUser, 'Bob wrote this')), true);
+    assert.equal(await asBob((threads) => threads.get('mine')!.set('resolved', true)), true);
+    assert.deepEqual(serverThreads(name).mine?.replies.map((item) => item.text), ['Bob edited his reply']);
+    assert.equal(serverThreads(name).mine?.resolved, true);
+
+    // Alice moderates (she can edit the file), so she can delete Bob's comments, but not edit them.
+    const aliceReplies = updateReplies(aComments.provider);
+    aComments.document.getMap<Y.Map<unknown>>(THREADS_FIELD).get('his')!.set('text', 'Alice changed this');
+    await waitFor(() => aliceReplies.includes(false));
+    assert.equal(serverThreads(name).his?.text, 'Bob wrote this');
+    aComments.destroy();
+
+    const moderator = connect(server, alice, name);
+    await moderator.synced;
+    const threads = moderator.document.getMap<Y.Map<unknown>>(THREADS_FIELD);
+    moderator.document.transact(() => {
+      threads.delete('his');
+      (threads.get('mine')!.get('replies') as Y.Array<unknown>).delete(0);
+    });
+    await waitFor(() => serverThreads(name).his === undefined && serverThreads(name).mine?.replies.length === 0);
+    moderator.destroy();
   });
 
   it('denies documents the user cannot access', async () => {
