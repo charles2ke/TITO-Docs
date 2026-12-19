@@ -233,12 +233,35 @@ describe('workspaces and pages', () => {
 });
 
 describe('components', () => {
-  it('are editable by anyone with the link by default', async () => {
+  it('are private until shared when made on their own', async () => {
     const component = await createFile(alice, { type: 'component', componentType: 'tasks' });
     assert.equal(component.componentType, 'tasks');
+    assert.equal((await bob.get(`/api/files/${component.id}`)).status, 404);
+    await alice.put(`/api/files/${component.id}/sharing`, { linkAccess: 'edit' });
     assert.equal((await bob.get(`/api/files/${component.id}`)).data.file.role, 'editor');
     const recent = (await alice.get('/api/files?view=recent')).data.files;
     assert.ok(!recent.some((file: { id: string }) => file.id === component.id));
+  });
+
+  it('follow the sharing settings of the workspace they were made in', async () => {
+    const workspace = await createFile(alice, { type: 'workspace' });
+    const page = await createFile(alice, { type: 'page', workspaceId: workspace.id });
+    const component = await createFile(alice, { type: 'component', componentType: 'voting', workspaceId: workspace.id });
+    assert.equal(component.workspaceId, workspace.id);
+    assert.equal((await bob.get(`/api/files/${component.id}`)).status, 404);
+    assert.equal((await bob.post('/api/files', { type: 'component', workspaceId: workspace.id })).status, 404);
+
+    await alice.post(`/api/files/${workspace.id}/members`, { username: 'bob', role: 'viewer' });
+    const details = (await bob.get(`/api/files/${component.id}`)).data;
+    assert.equal(details.file.role, 'viewer');
+    assert.equal(details.workspace.id, workspace.id);
+    assert.equal((await bob.get(`/api/files/${component.id}/sharing`)).data.rootId, workspace.id);
+    assert.equal((await bob.post('/api/files', { type: 'component', workspaceId: workspace.id })).status, 403);
+
+    // Components are not pages: they stay out of the page tree and cannot hold pages.
+    const pages = (await alice.get(`/api/files/${workspace.id}/pages`)).data.pages;
+    assert.deepEqual(pages.map((file: { id: string }) => file.id), [page.id]);
+    assert.equal((await alice.patch(`/api/files/${page.id}`, { parentId: component.id })).status, 400);
   });
 });
 

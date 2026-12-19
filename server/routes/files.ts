@@ -43,7 +43,6 @@ import {
   type FileMeta,
   type FileType,
   type FileView,
-  type LinkAccess,
   type Role,
   type SearchResult,
   type SharingInfo,
@@ -89,6 +88,11 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     const role = file ? getRole(db, user.id, file) : null;
     if (!file || !role) throw notFound('This file does not exist or you do not have access to it.');
     return { file, role, user };
+  };
+
+  /** Pages and components of a trashed workspace are read-only until the workspace is restored. */
+  const requireWorkspaceNotTrashed = (file: FileRow): void => {
+    if (file.workspace_id && getAclRoot(db, file)?.trashed_at) throw badRequest('Restore the workspace from the trash first.');
   };
 
   const meta = (file: FileRow, user: UserRow): FileMeta | null => {
@@ -200,7 +204,6 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     let parentId: string | null = null;
     let language: string | null = null;
     let componentType: ComponentType | null = null;
-    let linkAccess: LinkAccess = 'none';
 
     if (type === 'page') {
       workspaceId = requireString(req.body?.workspaceId, 'workspaceId');
@@ -221,13 +224,22 @@ export function fileRoutes(db: DB, collab: Collab): Router {
       language = optionalString(req.body?.language, 'language', 40) ?? null;
     } else if (type === 'component') {
       componentType = requireOneOf(req.body?.componentType ?? 'rich', COMPONENT_TYPES, 'componentType');
-      // Like Loop, components are editable by anyone signed in who has the link.
-      linkAccess = 'edit';
+      // A component made on a workspace page follows the workspace's sharing settings; one made on its own is private
+      // until it is shared.
+      if (req.body?.workspaceId !== undefined) {
+        workspaceId = requireString(req.body.workspaceId, 'workspaceId');
+        const workspace = getFile(db, workspaceId);
+        const role = workspace ? getRole(db, user.id, workspace) : null;
+        if (!workspace || workspace.type !== 'workspace' || workspace.trashed_at || !role) {
+          throw notFound('Workspace not found.');
+        }
+        requireAtLeast(role, 'editor', 'You need edit access to add components to this workspace.');
+      }
     }
 
-    const file = createFile(db, { type, title, icon, ownerId: user.id, workspaceId, parentId, language, componentType, linkAccess });
+    const file = createFile(db, { type, title, icon, ownerId: user.id, workspaceId, parentId, language, componentType });
     recordVisit(db, user.id, file.id);
-    if (workspaceId) collab.broadcast(workspaceId, { type: 'tree' });
+    if (type === 'page' && workspaceId) collab.broadcast(workspaceId, { type: 'tree' });
     res.status(201).json({ file: meta(file, user) });
   });
 
@@ -252,6 +264,7 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     const { file, role, user } = loaded;
     requireAtLeast(role, 'editor', 'You need edit access to change this file.');
     if (file.trashed_at) throw badRequest('Restore this file from the trash first.');
+    requireWorkspaceNotTrashed(file);
     const updates: string[] = [];
     const values: (string | number | null)[] = [];
     const title = optionalString(req.body?.title, 'Title', 200);
@@ -275,7 +288,9 @@ export function fileRoutes(db: DB, collab: Collab): Router {
         const parentId = req.body.parentId === null ? null : requireString(req.body.parentId, 'parentId');
         if (parentId) {
           const parent = getFile(db, parentId);
-          if (!parent || parent.workspace_id !== file.workspace_id || parent.trashed_at) throw badRequest('Invalid parent page.');
+          if (!parent || parent.type !== 'page' || parent.workspace_id !== file.workspace_id || parent.trashed_at) {
+            throw badRequest('Invalid parent page.');
+          }
           if (pageSubtree(db, file.id).includes(parentId)) throw badRequest('A page cannot be moved inside itself.');
         }
         updates.push('parent_id = ?');
@@ -303,6 +318,7 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     const loaded = load(req);
     requireManage(loaded);
     const { file, user } = loaded;
+    requireWorkspaceNotTrashed(file);
     const now = Date.now();
     const ids = file.type === 'page' ? pageSubtree(db, file.id) : [file.id];
     transaction(db, () => {
@@ -320,6 +336,7 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     requireManage(loaded);
     const { file, user } = loaded;
     if (!file.trashed_at) throw badRequest('This file is not in the trash.');
+    requireWorkspaceNotTrashed(file);
     transaction(db, () => {
       if (file.type === 'page') {
         for (const id of pageSubtree(db, file.id)) {
@@ -495,7 +512,7 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     if (file.type !== 'workspace') throw badRequest('Only workspaces have pages.');
     requireAtLeast(role, 'editor');
     const rows = db
-      .prepare('SELECT * FROM files WHERE workspace_id = ? AND trashed_at IS NOT NULL ORDER BY trashed_at DESC')
+      .prepare(`SELECT * FROM files WHERE workspace_id = ? AND type = 'page' AND trashed_at IS NOT NULL ORDER BY trashed_at DESC`)
       .all(file.id) as unknown as FileRow[];
     res.json({ pages: rows.map((page) => meta(page, user)).filter(Boolean) });
   });

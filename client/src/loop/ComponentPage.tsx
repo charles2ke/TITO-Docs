@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useParams } from 'react-router';
-import { Ban, Eye, Link2 } from 'lucide-react';
+import { Ban, Eye, Link2, Trash2 } from 'lucide-react';
 import { canEdit, type FileMeta } from '@shared/types';
 import { AppHeader } from '../components/AppHeader';
 import { Spinner } from '../components/ui';
@@ -23,7 +23,7 @@ export default function ComponentPage() {
 }
 
 function ComponentView({ state, file }: { state: FileState; file: FileMeta }) {
-  const { room, status, people, loaded, editable } = useComponentRoom(state);
+  const { room, status, people, loaded, editable, trashed } = useComponentRoom(state);
   const copyLink = useCopyComponentLink();
   const info = componentInfo(file.componentType);
 
@@ -38,6 +38,7 @@ function ComponentView({ state, file }: { state: FileState; file: FileMeta }) {
     <div className="component-page">
       <AppHeader
         file={file}
+        workspace={state.workspace}
         status={status}
         people={people}
         onFileChange={state.setFile}
@@ -50,13 +51,19 @@ function ComponentView({ state, file }: { state: FileState; file: FileMeta }) {
         }
       />
       <TrashedBanner file={file} onRestored={() => void state.reload()} />
+      {!file.trashedAt && state.workspace?.trashedAt && (
+        <div className="banner banner-warning" role="alert">
+          <Trash2 size={16} />
+          <span>The workspace of this component is in the trash, so the component can't be edited.</span>
+        </div>
+      )}
       {status.denied && (
         <div className="banner banner-warning" role="alert">
           <Ban size={16} />
           <span>You no longer have access to this component.</span>
         </div>
       )}
-      {!canEdit(file.role) && !file.trashedAt && !status.denied && (
+      {!canEdit(file.role) && !trashed && !status.denied && (
         <div className="banner banner-info no-print" data-testid="access-banner">
           <Eye size={16} />
           <span>You can view this component, but not edit it.</span>
@@ -71,7 +78,7 @@ function ComponentView({ state, file }: { state: FileState; file: FileMeta }) {
         </div>
         <p className="component-hint no-print">
           Everyone sees the same content wherever this component is shared. Copy its link and paste it on a Loop page to show it there
-          too.
+          too. Only people who can open this component see it there.
         </p>
       </main>
     </div>

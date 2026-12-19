@@ -8,6 +8,7 @@ import { transaction, type DB } from './db.ts';
 import { isAllowedOrigin, sessionFromCookieHeader } from './http.ts';
 import {
   createVersion,
+  getAclRoot,
   getFile,
   getRole,
   getStoredState,
@@ -42,8 +43,8 @@ export function parseDocName(name: string): { fileId: string; kind: 'content' | 
 function documentAccess(db: DB, userId: string, file: FileRow, kind: 'content' | 'comments'): { readOnly: boolean } | null {
   const role = getRole(db, userId, file);
   if (!role) return null;
-  // Workspace documents only carry presence and server notifications.
-  if (file.trashed_at || file.type === 'workspace') return { readOnly: true };
+  // Workspace documents only carry presence and server notifications. Everything in a trashed workspace is read-only too.
+  if (file.trashed_at || file.type === 'workspace' || getAclRoot(db, file)?.trashed_at) return { readOnly: true };
   return { readOnly: kind === 'comments' ? !canComment(role) : !canEdit(role) };
 }
 

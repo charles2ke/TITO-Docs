@@ -159,7 +159,7 @@ export function createFile(db: DB, input: NewFile): FileRow {
   let position = 0;
   if (input.workspaceId) {
     const row = db
-      .prepare('SELECT MAX(position) AS max FROM files WHERE workspace_id = ? AND parent_id IS ?')
+      .prepare(`SELECT MAX(position) AS max FROM files WHERE workspace_id = ? AND type = 'page' AND parent_id IS ?`)
       .get(input.workspaceId, input.parentId ?? null) as { max: number | null };
     position = (row.max ?? 0) + 1;
   }
@@ -196,7 +196,7 @@ export function recordVisit(db: DB, userId: string, fileId: string): void {
 /** All pages of a workspace that are not in the trash. */
 export const listPages = (db: DB, workspaceId: string): FileRow[] =>
   db
-    .prepare('SELECT * FROM files WHERE workspace_id = ? AND trashed_at IS NULL ORDER BY position, created_at')
+    .prepare(`SELECT * FROM files WHERE workspace_id = ? AND type = 'page' AND trashed_at IS NULL ORDER BY position, created_at`)
     .all(workspaceId) as unknown as FileRow[];
 
 /** Ids of `pageId` and all of its descendants. */

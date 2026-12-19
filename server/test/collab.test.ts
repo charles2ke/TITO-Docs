@@ -290,4 +290,32 @@ describe('collaboration', () => {
     b.destroy();
     bWorkspace.destroy();
   });
+
+  it('keeps the pages and components of a trashed workspace read-only, even for the owner', async () => {
+    const workspace = await newFile('workspace');
+    const page = (await alice.post('/api/files', { type: 'page', workspaceId: workspace.id })).data.file;
+    const component = (await alice.post('/api/files', { type: 'component', workspaceId: workspace.id })).data.file;
+    const a = connect(server, alice, page.id);
+    const aComponent = connect(server, alice, component.id);
+    await Promise.all([a.synced, aComponent.synced]);
+    assert.deepEqual(connections(page.id), { alice: 'write' });
+
+    await alice.post(`/api/files/${workspace.id}/trash`);
+    assert.deepEqual(connections(page.id), { alice: 'read' });
+    assert.deepEqual(connections(component.id), { alice: 'read' });
+    const reopened = connect(server, alice, page.id);
+    await reopened.synced;
+    assert.deepEqual(connections(page.id), { alice: 'read' });
+    assert.equal((await alice.patch(`/api/files/${page.id}`, { title: 'Changed' })).status, 400);
+    assert.equal((await alice.post(`/api/files/${page.id}/trash`)).status, 400);
+
+    await alice.post(`/api/files/${workspace.id}/restore`);
+    assert.deepEqual(connections(page.id), { alice: 'write' });
+    assert.deepEqual(connections(component.id), { alice: 'write' });
+    assert.equal((await alice.patch(`/api/files/${page.id}`, { title: 'Changed' })).status, 200);
+
+    a.destroy();
+    aComponent.destroy();
+    reopened.destroy();
+  });
 });

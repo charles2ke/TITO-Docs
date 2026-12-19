@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Locator, Page, Route } from '@playwright/test';
-import { expect, readPdf, showPdfPage, snap, test, USERS } from './fixtures.ts';
+import { addMember, expect, readPdf, showPdfPage, snap, test, USERS } from './fixtures.ts';
 
 /** Starts a workspace from its template on the home page, which opens the workspace's Welcome page. */
 async function newWorkspace(page: Page): Promise<void> {
@@ -9,6 +9,9 @@ async function newWorkspace(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/w\/[\w-]+\/[\w-]+$/);
   await expect(page.getByRole('textbox', { name: 'Page title' })).toHaveValue('Welcome');
 }
+
+/** The id of the workspace whose page is open. */
+const workspaceIdOf = (page: Page): string => new URL(page.url()).pathname.split('/')[2]!;
 
 /** Clicks below the text of the open page, which puts the cursor on an empty line at its end. */
 async function newLineAtEnd(page: Page): Promise<void> {
@@ -89,11 +92,17 @@ test('starts a workspace and shares a live task list', async ({ page, openAs }) 
   await expect(second.getByRole('button', { name: `Assigned to ${USERS.victor.displayName}. Change assignee` })).toBeVisible();
   await snap(page, 'loop-tasks');
 
-  // Victor opens the component on its own (components are shared with anyone who has the link) and finishes the list.
+  // The component follows the workspace's sharing: Victor can't open its link until the workspace is shared with him.
   const href = await card.getByRole('link', { name: 'Open in full view' }).getAttribute('href');
   expect(href).toMatch(/^\/c\/[\w-]+$/);
   const victor = await openAs('victor');
   await victor.goto(href!);
+  await expect(victor.getByRole('heading', { name: 'File not found' })).toBeVisible();
+  await snap(victor, 'loop-component-not-shared');
+
+  // Once it is, he opens the component on its own and finishes the list.
+  await addMember(page, workspaceIdOf(page), 'victor', 'editor');
+  await victor.reload();
   await expect(victor.getByText('1 of 2 done')).toBeVisible();
   await expect(victor.getByRole('textbox', { name: 'Task' }).nth(1)).toHaveValue('Send the invitations');
   await victor.getByRole('checkbox', { name: 'Done' }).nth(1).check();
@@ -137,6 +146,7 @@ test('votes in a voting table that others open from its link', async ({ page, op
   await page.keyboard.type('Sushi');
   await expect(options.nth(1)).toHaveValue('Sushi');
 
+  await addMember(page, workspaceIdOf(page), 'victor', 'editor');
   const victor = await openAs('victor');
   await victor.goto((await card.getByRole('link', { name: 'Open in full view' }).getAttribute('href'))!);
   const victorSushi = victor.locator('.vote-row').nth(1);
@@ -197,6 +207,33 @@ test('adds, trashes and restores pages', async ({ page }) => {
   await expect(title).toHaveValue('Agenda');
   await page.reload();
   await expect(editor).toHaveText('Welcome and introductions');
+});
+
+test('keeps the pages and components of a trashed workspace read-only', async ({ page }) => {
+  await newWorkspace(page);
+  await newLineAtEnd(page);
+  await page.getByTestId('insert-menu').click();
+  await page.getByTestId('insert-tasks').click();
+  const card = componentCard(page, 'tasks');
+  await expect(card.getByRole('textbox', { name: 'Task' })).toBeFocused();
+  await page.keyboard.type('Book the venue');
+  await expect(card.getByRole('textbox', { name: 'Task' })).toHaveValue('Book the venue');
+
+  expect((await page.request.post(`/api/files/${workspaceIdOf(page)}/trash`)).status()).toBe(200);
+  await page.reload();
+  await expect(page.getByRole('alert').filter({ hasText: 'This file is in the trash' })).toBeVisible();
+  await expect(page.getByTestId('page-paper').locator('.tiptap')).toHaveAttribute('contenteditable', 'false');
+  await expect(page.getByRole('textbox', { name: 'Page title' })).toHaveCount(0);
+  await expect(card.getByRole('textbox', { name: 'Task' })).not.toBeEditable();
+  await expect(card.getByRole('textbox', { name: 'Task' })).toHaveValue('Book the venue');
+  await snap(page, 'loop-trashed-workspace');
+
+  const href = await card.getByRole('link', { name: 'Open in full view' }).getAttribute('href');
+  await page.goto(href!);
+  await expect(page.getByRole('alert').filter({ hasText: 'The workspace of this component is in the trash' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Task' })).toHaveValue('Book the venue');
+  await expect(page.getByRole('textbox', { name: 'Task' })).not.toBeEditable();
+  await snap(page, 'loop-trashed-workspace-component');
 });
 
 test('downloads a page as a PDF, with links to its components', async ({ page }) => {
