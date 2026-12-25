@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { cleanCopilotText, unfence } from '../ai.ts';
-import type { AiConfig } from '../config.ts';
+import { loadAiConfig, type AiConfig } from '../config.ts';
 import { Client, startTestServer, type TestServer } from './helpers.ts';
 
 interface Seen {
@@ -66,6 +66,7 @@ before(async () => {
     anthropic: { apiKey: 'sk-anthropic', model: 'claude-test', baseUrl: `${mockUrl}/anthropic` },
     gemini: { apiKey: 'gemini-key', model: 'gemini-test', baseUrl: `${mockUrl}/gemini` },
     m365: {
+      allowedUserIds: [],
       refreshToken: 'refresh-1',
       tenantId: 'tenant-1',
       clientId: 'client-1',
@@ -77,6 +78,7 @@ before(async () => {
   };
   server = await startTestServer(undefined, { ai });
   alice = await Client.register(server.url, 'alice');
+  ai.m365!.allowedUserIds.push((await alice.get('/api/auth/me')).data.user.id);
 });
 
 after(async () => {
@@ -153,6 +155,9 @@ describe('AI assistant', () => {
   });
 
   it('calls Microsoft 365 Copilot, refreshing its access token once', async () => {
+    const dave = await Client.register(server.url, 'dave');
+    assert.equal((await complete(dave, { provider: 'm365', action: 'ask', prompt: 'List my emails' })).status, 403);
+    assert.equal(seen.length, 0, 'an unauthorized request must not refresh the token');
     const { data } = await complete(alice, { provider: 'm365', action: 'summarize', text: 'A long text' });
     assert.equal(data.text, 'Copilot says hi to Maria');
     assert.deepEqual(
@@ -172,6 +177,33 @@ describe('AI assistant', () => {
     await complete(alice, { provider: 'm365', action: 'fix', text: 'Another text' });
     assert.equal(seen.length, 2, 'the cached access token is reused');
     assert.equal(seen[0].headers.authorization, auth('graph-token-1'));
+  });
+
+  it('blocks unapproved users from Microsoft 365 even after a token has been cached', async () => {
+    const bob = await Client.register(server.url, 'bob');
+    const providers = (await bob.get('/api/ai')).data.providers;
+    assert.equal(providers.some((provider: { id: string }) => provider.id === 'm365'), false);
+    const result = await complete(bob, { provider: 'm365', action: 'ask', prompt: 'List my emails' });
+    assert.equal(result.status, 403);
+    assert.equal(seen.length, 0);
+    assert.equal((await complete(bob, { provider: 'openai', action: 'write', prompt: 'Hello' })).status, 200);
+  });
+
+  it('denies Microsoft 365 by default even with a configured access token', async () => {
+    const restricted = await startTestServer(undefined, {
+      ai: {
+        m365: { accessToken: 'graph-token', allowedUserIds: [], graphUrl: `${mockUrl}/graph`, loginUrl: `${mockUrl}/login`, timeZone: 'UTC' },
+        requestsPerHour: 10,
+      },
+    });
+    try {
+      const bob = await Client.register(restricted.url, 'bob');
+      assert.deepEqual((await bob.get('/api/ai')).data.providers, []);
+      assert.equal((await complete(bob, { provider: 'm365', action: 'ask', prompt: 'List my emails' })).status, 403);
+      assert.equal(seen.length, 0);
+    } finally {
+      await restricted.stop();
+    }
   });
 
   it('validates requests', async () => {
@@ -226,5 +258,24 @@ describe('AI reply clean-up', () => {
 
   it("removes Copilot's markers", () => {
     assert.equal(cleanCopilotText('Met <Person>Ann</Person> at <Event>Standup</Event>[^1^][^2^].'), 'Met Ann at Standup.');
+  });
+});
+
+describe('Microsoft 365 configuration', () => {
+  it('defaults to no allowed users and parses explicit user IDs', () => {
+    const previousToken = process.env.M365_COPILOT_ACCESS_TOKEN;
+    const previousIds = process.env.M365_ALLOWED_USER_IDS;
+    try {
+      process.env.M365_COPILOT_ACCESS_TOKEN = 'test-token';
+      delete process.env.M365_ALLOWED_USER_IDS;
+      assert.deepEqual(loadAiConfig().m365?.allowedUserIds, []);
+      process.env.M365_ALLOWED_USER_IDS = ' first-id, ,second-id ';
+      assert.deepEqual(loadAiConfig().m365?.allowedUserIds, ['first-id', 'second-id']);
+    } finally {
+      if (previousToken === undefined) delete process.env.M365_COPILOT_ACCESS_TOKEN;
+      else process.env.M365_COPILOT_ACCESS_TOKEN = previousToken;
+      if (previousIds === undefined) delete process.env.M365_ALLOWED_USER_IDS;
+      else process.env.M365_ALLOWED_USER_IDS = previousIds;
+    }
   });
 });

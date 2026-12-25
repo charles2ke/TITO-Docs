@@ -30,6 +30,7 @@ export interface AiKeyProvider {
 }
 
 export interface M365Provider {
+  allowedUserIds: string[];
   /** A delegated Microsoft Graph access token (expires after about an hour). */
   accessToken?: string;
   /** Or a refresh token for the account, which the server trades for access tokens as needed. */
@@ -72,6 +73,7 @@ function m365Provider(): M365Provider | undefined {
     tenantId,
     clientId,
     clientSecret: env('M365_CLIENT_SECRET'),
+    allowedUserIds: (env('M365_ALLOWED_USER_IDS') ?? '').split(',').map((id) => id.trim()).filter(Boolean),
     graphUrl: trimSlash(env('M365_GRAPH_URL') ?? 'https://graph.microsoft.com/beta'),
     loginUrl: trimSlash(env('M365_LOGIN_URL') ?? 'https://login.microsoftonline.com'),
     timeZone: env('M365_TIME_ZONE') ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),

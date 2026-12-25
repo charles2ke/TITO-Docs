@@ -46,17 +46,17 @@ export class AiService {
     return !!this.config[provider];
   }
 
-  providers(): AiProviderInfo[] {
+  providers(userId: string): AiProviderInfo[] {
     const { openai, anthropic, gemini, m365 } = this.config;
     const list: AiProviderInfo[] = [];
     if (openai) list.push({ id: 'openai', name: AI_PROVIDER_NAMES.openai, model: openai.model });
     if (anthropic) list.push({ id: 'anthropic', name: AI_PROVIDER_NAMES.anthropic, model: anthropic.model });
     if (gemini) list.push({ id: 'gemini', name: AI_PROVIDER_NAMES.gemini, model: gemini.model });
-    if (m365) list.push({ id: 'm365', name: AI_PROVIDER_NAMES.m365, model: 'Microsoft 365 Copilot' });
+    if (m365?.allowedUserIds.includes(userId)) list.push({ id: 'm365', name: AI_PROVIDER_NAMES.m365, model: 'Microsoft 365 Copilot' });
     return list;
   }
 
-  async complete(provider: AiProviderId, action: AiAction, prompt: string, text: string): Promise<string> {
+  async complete(provider: AiProviderId, action: AiAction, prompt: string, text: string, userId: string): Promise<string> {
     const message = buildPrompt(action, prompt, text);
     let reply: string;
     switch (provider) {
@@ -70,7 +70,7 @@ export class AiService {
         reply = await this.gemini(this.require(this.config.gemini, provider), message);
         break;
       case 'm365':
-        reply = await this.m365(this.require(this.config.m365, provider), message);
+        reply = await this.m365(this.require(this.config.m365, provider), message, userId);
         break;
     }
     const cleaned = unfence(reply.trim());
@@ -123,7 +123,8 @@ export class AiService {
   }
 
   /** The Microsoft 365 Copilot Chat API (Microsoft Graph beta): start a conversation, then send the message. */
-  private async m365(settings: M365Provider, message: string): Promise<string> {
+  private async m365(settings: M365Provider, message: string, userId: string): Promise<string> {
+    if (!settings.allowedUserIds.includes(userId)) throw new HttpError(403, 'You are not allowed to use Microsoft 365 Copilot.');
     const headers = { authorization: tokenHeader(await this.m365AccessToken(settings)) };
     const conversation = (await post('m365', `${settings.graphUrl}/copilot/conversations`, headers, {})) as { id?: unknown };
     if (typeof conversation.id !== 'string') throw providerError('m365', 'no conversation id');

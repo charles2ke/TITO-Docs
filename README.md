@@ -133,6 +133,14 @@ Set these environment variables to configure the server:
 | `ALLOWED_ORIGINS` | (none) | Comma-separated extra origins that may change data and open live-editing connections. |
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
+| `M365_ALLOWED_USER_IDS` | (none) | Comma-separated TitoDocs user IDs permitted to use the configured Microsoft 365 Copilot account. |
+
+Microsoft 365 Copilot uses one shared delegated Microsoft account, not each user's identity.
+Only explicitly listed user IDs may use it; an empty list denies everyone. Obtain each ID
+from the signed-in user's `/api/auth/me` response, and restart the server after changing the
+list. Use a dedicated Microsoft account without access to sensitive mail or files: even an
+authorized user or instructions embedded in a shared document can cause Copilot to disclose
+data available to that account.
 
 **Sign-ups and rate limits.** Anyone who can reach the server can create an account. Once everyone has signed up, set `ALLOW_REGISTRATION=false`. The server allows:
 - 10 sign-in attempts per user and address every 15 minutes.

@@ -17,8 +17,8 @@ export function aiRoutes(ai: AiService, config: AiConfig): Router {
   const router = Router();
   const limiter = new RateLimiter(config.requestsPerHour, HOUR);
 
-  router.get('/', requireAuth, (_req, res) => {
-    res.json({ providers: ai.providers() });
+  router.get('/', requireAuth, (req, res) => {
+    res.json({ providers: ai.providers(currentUser(req).id) });
   });
 
   router.post('/complete', requireAuth, async (req, res) => {
@@ -36,7 +36,7 @@ export function aiRoutes(ai: AiService, config: AiConfig): Router {
     }
     if (AI_TEXT_ACTIONS.includes(action) && !text) throw badRequest('Select some text, or write some first.');
     if (!limiter.take(user.id)) throw new HttpError(429, 'You have used the AI assistant a lot in the last hour. Try again later.');
-    const reply = await ai.complete(provider, action, prompt, text);
+    const reply = await ai.complete(provider, action, prompt, text, user.id);
     res.json({ text: reply });
   });
 
