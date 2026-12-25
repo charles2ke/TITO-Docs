@@ -982,3 +982,63 @@
   text-align: center;
   white-space: nowrap;
 }
+
+/* ------------------------------------------------------------------ AI assistant */
+
+.ai-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.ai-scope,
+.ai-disclaimer {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.ai-busy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.ai-busy .spinner {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.ai-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-result-text {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 4px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ai-result-text img {
+  max-width: 100%;
+}
+
+.ai-result-text pre {
+  overflow: auto;
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 600px) {
+  .ai-options {
+    grid-template-columns: 1fr;
+  }
+}

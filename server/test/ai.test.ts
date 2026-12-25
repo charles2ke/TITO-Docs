@@ -120,6 +120,20 @@ describe('AI assistant', () => {
     }
   });
 
+  it('is turned off by a limit of 0 requests per hour', async () => {
+    const off = await startTestServer(undefined, {
+      ai: { openai: { apiKey: 'sk-openai', model: 'gpt-test', baseUrl: 'http://127.0.0.1:9/v1' }, requestsPerHour: 0 },
+    });
+    try {
+      const bob = await Client.register(off.url, 'bob');
+      assert.deepEqual((await bob.get('/api/ai')).data, { providers: [] });
+      const { status } = await complete(bob, { provider: 'openai', action: 'summarize', text: 'Hello' });
+      assert.equal(status, 403);
+    } finally {
+      await off.stop();
+    }
+  });
+
   it('calls OpenAI', async () => {
     const { status, data } = await complete(alice, { provider: 'openai', action: 'improve', text: 'teh text' });
     assert.equal(status, 200, JSON.stringify(data));

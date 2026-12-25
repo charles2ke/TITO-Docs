@@ -18,7 +18,8 @@ export function aiRoutes(ai: AiService, config: AiConfig): Router {
   const limiter = new RateLimiter(config.requestsPerHour, HOUR);
 
   router.get('/', requireAuth, (req, res) => {
-    res.json({ providers: ai.providers(currentUser(req).id) });
+    // AI_REQUESTS_PER_HOUR=0 turns the assistant off.
+    res.json({ providers: config.requestsPerHour > 0 ? ai.providers(currentUser(req).id) : [] });
   });
 
   router.post('/complete', requireAuth, async (req, res) => {
@@ -35,6 +36,7 @@ export function aiRoutes(ai: AiService, config: AiConfig): Router {
       text = requireString(body.text, 'The text', { max: AI_MAX_TEXT, trim: false }).trim();
     }
     if (AI_TEXT_ACTIONS.includes(action) && !text) throw badRequest('Select some text, or write some first.');
+    if (config.requestsPerHour <= 0) throw new HttpError(403, 'The AI assistant is turned off on this server.');
     if (!limiter.take(user.id)) throw new HttpError(429, 'You have used the AI assistant a lot in the last hour. Try again later.');
     const reply = await ai.complete(provider, action, prompt, text, user.id);
     res.json({ text: reply });

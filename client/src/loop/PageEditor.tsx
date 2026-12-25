@@ -14,7 +14,6 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { DragHandle } from '@tiptap/extension-drag-handle-react';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { NodeSelection, type EditorState } from '@tiptap/pm/state';
-import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap';
 import type * as Y from 'yjs';
 import {
   Ban,
@@ -30,6 +29,7 @@ import {
   Printer,
   Replace,
   SmilePlus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { canComment, canEdit, RICH_FIELD, THREADS_FIELD, type ComponentType, type FileMeta } from '@shared/types';
@@ -51,6 +51,8 @@ import { LinkBubble, TableBubble, TextBubble } from '../editor/EditorBubbles';
 import { buildExtensions, contentExtensions, pickImage } from '../editor/extensions';
 import { FindReplaceBar } from '../editor/FindReplaceBar';
 import { LinkDialog, selectLink } from '../editor/LinkDialog';
+import { trackPosition, type TrackedPosition } from '../editor/positions';
+import { AiDialog, aiAvailable, useAiProviders } from '../editor/AiDialog';
 import { basicSlashItems } from '../editor/slashItems';
 import type { SlashItem } from '../editor/suggestions';
 import { takeInitialContent } from '../lib/templates';
@@ -87,33 +89,6 @@ export const PAGE_SHORTCUTS: ShortcutGroup[] = [
 ];
 
 // ------------------------------------------------------------------ positions
-
-type TrackedPosition = (state: EditorState) => number | null;
-
-/**
- * Follows a position through everyone's edits while something is created on the server. Remote changes replace the
- * whole ProseMirror document, so the position is tied to the shared Yjs document instead.
- */
-function trackPosition(state: EditorState, pos: number): TrackedPosition {
-  const sync = ySyncPluginKey.getState(state);
-  if (!sync?.binding) return () => null;
-  let relative: ReturnType<typeof absolutePositionToRelativePosition>;
-  try {
-    relative = absolutePositionToRelativePosition(pos, sync.type, sync.binding.mapping);
-  } catch {
-    return () => null;
-  }
-  return (current) => {
-    const now = ySyncPluginKey.getState(current);
-    if (!now?.binding) return null;
-    try {
-      const resolved = relativePositionToAbsolutePosition(now.doc, now.type, relative, now.binding.mapping);
-      return resolved === null || resolved > current.doc.content.size ? null : resolved;
-    } catch {
-      return null;
-    }
-  };
-}
 
 /** The selection's position, or the end of a selected block. */
 const cursorOf = (state: EditorState): number => (state.selection instanceof NodeSelection ? state.selection.to : state.selection.from);
@@ -174,7 +149,7 @@ function loopSlashItems({ insertComponent, startSubpage }: LoopActions): SlashIt
 
 // ------------------------------------------------------------------ page editor
 
-type PageDialog = 'link' | 'shortcuts' | 'versions' | 'subpage';
+type PageDialog = 'link' | 'shortcuts' | 'versions' | 'subpage' | 'ai';
 type DownloadFormat = 'md' | 'html' | 'txt' | 'pdf';
 
 /** A page for the PDF download: its title, then its content with links in place of Loop components. */
@@ -220,6 +195,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   const threads = useMemo<ThreadsMap>(() => commentsRoom.doc.getMap<Y.Map<unknown>>(THREADS_FIELD), [commentsRoom]);
   const author = useMemo<CommentAuthor>(() => ({ id: user.id, name: user.displayName, color: user.color }), [user]);
   const openComments = useOpenCommentCount(threads);
+  const aiProviders = useAiProviders();
 
   const [loaded, setLoaded] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -272,7 +248,10 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
         onActivateComment: activateComment,
         slashItems: () => [
           ...loopSlashItems({ insertComponent: (target, type) => void insertComponent(target, type), startSubpage }),
-          ...basicSlashItems({ onImage: (target) => void pickImage(target, toast.error) }),
+          ...basicSlashItems({
+            onImage: (target) => void pickImage(target, toast.error),
+            onAi: aiAvailable() ? () => setDialog('ai') : undefined,
+          }),
         ],
         onError: toast.error,
         extra: [LoopComponent],
@@ -483,6 +462,9 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
 
   const moreItems = (): MenuEntry[] => {
     const items: MenuEntry[] = [{ label: 'Find and replace', icon: <Replace size={16} />, shortcut: shortcut('Mod-h'), onSelect: () => openFind(true) }];
+    if (aiProviders.length) {
+      items.push({ label: 'AI assistant…', icon: <Sparkles size={16} />, onSelect: () => setDialog('ai'), testId: 'menu-ai' });
+    }
     if (canEditPage) {
       items.push({ label: 'Version history', icon: <History size={16} />, shortcut: shortcut('Mod-Alt-Shift-h'), onSelect: openVersions, testId: 'menu-versions' });
     }
@@ -679,6 +661,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
           onClose={closeDialog}
         />
       )}
+      {dialog === 'ai' && <AiDialog editor={editor} onClose={closeDialog} />}
       {dialog === 'versions' && (
         <VersionHistory file={file} renderPreview={(doc) => <PagePreview doc={doc} />} onRestore={restoreVersion} onClose={closeDialog} />
       )}
