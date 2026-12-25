@@ -16,7 +16,7 @@ import { Dialog } from '../components/Dialog';
 import { useToast } from '../components/Toast';
 import { Spinner } from '../components/ui';
 import { useLocalStorage } from '../lib/util';
-import { trackPosition } from './positions';
+import { trackPosition, type TrackedPosition } from './positions';
 
 // ------------------------------------------------------------------ providers
 
@@ -84,9 +84,17 @@ const ACTION_GROUPS: { label: string; actions: AiAction[] }[] = [
 const REWRITES: readonly AiAction[] = ['improve', 'fix', 'shorten', 'expand', 'translate', 'edit'];
 
 /** The selection (or, without one, the whole document) as Markdown, so the assistant sees its formatting. */
-async function toMarkdown(editor: Editor, range: { from: number; to: number } | null): Promise<string> {
+async function toMarkdown(editor: Editor, trackedRange: { from: TrackedPosition; to: TrackedPosition } | null): Promise<string> {
   const { exportMarkdown } = await import('../docs/exporters');
-  const html = range ? getHTMLFromFragment(editor.state.doc.slice(range.from, range.to).content, editor.schema) : editor.getHTML();
+  const state = editor.state;
+  let range: { from: number; to: number } | null = null;
+  if (trackedRange) {
+    const from = trackedRange.from(state);
+    const to = trackedRange.to(state);
+    if (from === null || to === null || from >= to) throw new Error('The selected text has changed. Select it again.');
+    range = { from, to };
+  }
+  const html = range ? getHTMLFromFragment(state.doc.slice(range.from, range.to).content, editor.schema) : editor.getHTML();
   return exportMarkdown(html).trim();
 }
 
@@ -147,7 +155,8 @@ export function AiDialog({ editor, onClose }: AiDialogProps) {
     setError('');
     setResult(null);
     try {
-      const text = !target.empty ? await toMarkdown(editor, target) : sendsDocument ? await toMarkdown(editor, null) : '';
+      const trackedRange = !target.empty ? { from: target.trackFrom, to: target.trackTo } : null;
+      const text = !target.empty ? await toMarkdown(editor, trackedRange) : sendsDocument ? await toMarkdown(editor, null) : '';
       if (text.length > AI_MAX_TEXT) throw new Error('The text is too long for the assistant. Select a part of it.');
       if (AI_TEXT_ACTIONS.includes(action) && !text) throw new Error('Write or select some text first.');
       const reply = await api.aiComplete({
@@ -158,6 +167,9 @@ export function AiDialog({ editor, onClose }: AiDialogProps) {
       });
       const { markdownToHtml } = await import('../docs/importers');
       const html = await markdownToHtml(reply.text, { untrustedAi: true });
+      if (!new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim()) {
+        throw new Error('The assistant’s reply had no usable content.');
+      }
       const { exportMarkdown } = await import('../docs/exporters');
       if (id === request.current) setResult({ markdown: exportMarkdown(html), html, action });
     } catch (caught) {

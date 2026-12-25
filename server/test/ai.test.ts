@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
-import { cleanCopilotText, unfence } from '../ai.ts';
+import { AiService, cleanCopilotText, unfence } from '../ai.ts';
 import { loadAiConfig, type AiConfig } from '../config.ts';
+import { HttpError } from '../http.ts';
 import { Client, startTestServer, type TestServer } from './helpers.ts';
 
 interface Seen {
@@ -19,10 +20,14 @@ let mockUrl: string;
 let seen: Seen[] = [];
 let failWith: number | null = null;
 let tokenRefreshes = 0;
+let anthropicResponse: unknown = {
+  stop_reason: 'end_turn',
+  content: [{ type: 'text', text: 'Claude ' }, { type: 'text', text: 'says hi' }],
+};
 
 const reply = (path: string, body: string): unknown => {
   if (path === '/openai/chat/completions') return { choices: [{ message: { role: 'assistant', content: 'OpenAI says hi' } }] };
-  if (path === '/anthropic/messages') return { content: [{ type: 'text', text: 'Claude ' }, { type: 'text', text: 'says hi' }] };
+  if (path === '/anthropic/messages') return anthropicResponse;
   if (path.startsWith('/gemini/models/')) {
     return { candidates: [{ content: { parts: [{ text: 'thinking…', thought: true }, { text: '```markdown\nGemini says hi\n```' }] } }] };
   }
@@ -89,6 +94,10 @@ after(async () => {
 beforeEach(() => {
   seen = [];
   failWith = null;
+  anthropicResponse = {
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: 'Claude ' }, { type: 'text', text: 'says hi' }],
+  };
 });
 
 const complete = (client: Client, body: Record<string, unknown>) => client.post('/api/ai/complete', body);
@@ -156,6 +165,17 @@ describe('AI assistant', () => {
     assert.ok(body.max_tokens > 0);
     assert.match(body.system, /writing assistant/);
     assert.match(body.messages[0].content, /^Translate this text into French/);
+  });
+
+  it('does not return an Anthropic response truncated at max_tokens', async () => {
+    anthropicResponse = {
+      stop_reason: 'max_tokens',
+      content: [{ type: 'text', text: 'This answer was cut off' }],
+    };
+    const { status, data } = await complete(alice, { provider: 'anthropic', action: 'write', prompt: 'A long answer' });
+    assert.equal(status, 502);
+    assert.match(data.error, /Anthropic Claude could not answer/);
+    assert.doesNotMatch(data.error, /cut off/);
   });
 
   it('calls Gemini, skipping thoughts and a code fence around the reply', async () => {
@@ -252,6 +272,29 @@ describe('AI assistant', () => {
     assert.match(busy.data.error, /busy/);
   });
 
+  it('maps response-body timeouts to a gateway timeout', async () => {
+    const timeout = Object.assign(new Error('body timed out'), { name: 'TimeoutError' });
+    const service = new AiService({
+      openai: { apiKey: 'test-key', model: 'test-model', baseUrl: 'https://provider.test/v1' },
+      requestsPerHour: 10,
+    });
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const response of [
+        { ok: true, status: 200, json: async () => { throw timeout; } },
+        { ok: false, status: 500, text: async () => { throw timeout; } },
+      ]) {
+        globalThis.fetch = async () => response as unknown as Response;
+        await assert.rejects(
+          service.complete('openai', 'write', 'Hello', '', 'user-1'),
+          (error: unknown) => error instanceof HttpError && error.status === 504,
+        );
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('limits how often each person can use it', async () => {
     const carol = await Client.register(server.url, 'carol');
     for (let i = 0; i < 12; i++) {
@@ -268,6 +311,13 @@ describe('AI reply clean-up', () => {
     assert.equal(unfence('```\n# Title\n```'), '# Title');
     assert.equal(unfence('```md\nText\n```'), 'Text');
     assert.equal(unfence('Text\n```js\ncode\n```'), 'Text\n```js\ncode\n```');
+  });
+
+  it('preserves multiple separately fenced blocks', () => {
+    const blocks = '```\nfirst\n```\nprose\n```\nsecond\n```';
+    assert.equal(unfence(blocks), blocks);
+    const labeled = '```markdown\nfirst\n```\nprose\n```\nsecond\n```';
+    assert.equal(unfence(labeled), labeled);
   });
 
   it("removes Copilot's markers", () => {

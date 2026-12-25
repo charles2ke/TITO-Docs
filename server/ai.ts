@@ -102,7 +102,9 @@ export class AiService {
       system: SYSTEM_PROMPT,
       messages: [{ role: 'user', content: message }],
     });
-    const blocks = (data as { content?: { type?: string; text?: unknown }[] }).content ?? [];
+    const response = data as { stop_reason?: unknown; content?: { type?: string; text?: unknown }[] };
+    if (response.stop_reason === 'max_tokens') throw providerError('anthropic', 'response reached max_tokens');
+    const blocks = response.content ?? [];
     return blocks
       .filter((block) => block.type === 'text' && typeof block.text === 'string')
       .map((block) => block.text)
@@ -187,11 +189,12 @@ const post = (provider: AiProviderId, url: string, headers: Record<string, strin
   send(provider, url, { 'content-type': 'application/json', ...headers }, JSON.stringify(body));
 
 async function send(provider: AiProviderId, url: string, headers: Record<string, string>, body: string): Promise<unknown> {
+  const timeoutSignal = AbortSignal.timeout(TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(url, { method: 'POST', headers, body, signal: timeoutSignal });
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut = timeoutSignal.aborted || isTimeoutError(error);
     throw providerError(provider, timedOut ? 'timed out' : `request failed: ${(error as Error).message}`, timedOut ? 504 : 502);
   }
   if (response.status === 429) {
@@ -201,20 +204,33 @@ async function send(provider: AiProviderId, url: string, headers: Record<string,
   }
   if (!response.ok) {
     // The provider's message is logged for the admin, not shown: it can include parts of the key.
-    const detail = (await response.text().catch(() => '')).slice(0, 500);
+    let detail = '';
+    try {
+      detail = (await response.text()).slice(0, 500);
+    } catch (error) {
+      if (timeoutSignal.aborted || isTimeoutError(error)) throw providerError(provider, 'timed out', 504);
+    }
     throw providerError(provider, `HTTP ${response.status} ${detail}`);
   }
   try {
     return await response.json();
-  } catch {
+  } catch (error) {
+    if (timeoutSignal.aborted || isTimeoutError(error)) throw providerError(provider, 'timed out', 504);
     throw providerError(provider, 'the reply was not JSON');
   }
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
 }
 
 /** Removes a code fence wrapped around the whole reply, which models add despite being asked not to. */
 export function unfence(text: string): string {
   const match = /^```(?:markdown|md)?[ \t]*\n([\s\S]*?)\n```$/i.exec(text);
-  return match ? match[1].trim() : text;
+  if (!match) return text;
+  const body = match[1];
+  if (/(?:^|\n) {0,3}```[ \t]*(?=\n|$)/.test(body)) return text;
+  return body.trim();
 }
 
 /** Drops Copilot's citation markers ("[^1^]") and entity tags ("<Person>…</Person>"), keeping their text. */
