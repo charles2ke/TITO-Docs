@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
+import type { Config } from '../config.ts';
 import { startServer, type RunningServer } from '../index.ts';
 
 export interface TestServer extends RunningServer {
@@ -12,8 +13,11 @@ export interface TestServer extends RunningServer {
   stop(options?: { keepData?: boolean }): Promise<void>;
 }
 
-export async function startTestServer(dataDir = mkdtempSync(join(tmpdir(), 'titodocs-test-'))): Promise<TestServer> {
-  const running = await startServer({ config: { port: 0, host: '127.0.0.1', dataDir }, frontend: 'none' });
+export async function startTestServer(
+  dataDir = mkdtempSync(join(tmpdir(), 'titodocs-test-')),
+  config: Partial<Config> = {},
+): Promise<TestServer> {
+  const running = await startServer({ config: { port: 0, host: '127.0.0.1', dataDir, ...config }, frontend: 'none' });
   return {
     ...running,
     dataDir,

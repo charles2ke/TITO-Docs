@@ -103,3 +103,52 @@ export type StatelessMessage =
   | { type: 'tree' }
   /** The file was trashed, restored or deleted, or its sharing changed: clients re-check it. */
   | { type: 'access' };
+
+// ---------------------------------------------------------------- AI assistant
+
+export type AiProviderId = 'openai' | 'anthropic' | 'gemini' | 'm365';
+export const AI_PROVIDERS: readonly AiProviderId[] = ['openai', 'anthropic', 'gemini', 'm365'];
+export const AI_PROVIDER_NAMES: Record<AiProviderId, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic Claude',
+  gemini: 'Google Gemini',
+  m365: 'Microsoft 365 Copilot',
+};
+
+/**
+ * What the assistant does with the text: write new text (create), answer about it (read) or rewrite it
+ * (update). `edit` rewrites it following the user's own instruction, which can also remove parts of it.
+ */
+export type AiAction =
+  | 'write'
+  | 'continue'
+  | 'summarize'
+  | 'ask'
+  | 'improve'
+  | 'fix'
+  | 'shorten'
+  | 'expand'
+  | 'translate'
+  | 'edit';
+export const AI_ACTIONS: readonly AiAction[] = ['write', 'continue', 'summarize', 'ask', 'improve', 'fix', 'shorten', 'expand', 'translate', 'edit'];
+/** Actions that need an instruction from the user (the topic, question, language or change). */
+export const AI_PROMPT_ACTIONS: readonly AiAction[] = ['write', 'ask', 'translate', 'edit'];
+/** Actions that need some text to work on. */
+export const AI_TEXT_ACTIONS: readonly AiAction[] = ['continue', 'summarize', 'improve', 'fix', 'shorten', 'expand', 'translate', 'edit'];
+/** Longest text and instruction the server accepts, in characters. */
+export const AI_MAX_TEXT = 100_000;
+export const AI_MAX_PROMPT = 2_000;
+
+export interface AiProviderInfo {
+  id: AiProviderId;
+  name: string;
+  model: string;
+}
+
+export interface AiRequest {
+  provider: AiProviderId;
+  action: AiAction;
+  /** The selected text, or the whole document. */
+  text?: string;
+  prompt?: string;
+}
