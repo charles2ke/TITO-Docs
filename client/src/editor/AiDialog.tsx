@@ -157,8 +157,9 @@ export function AiDialog({ editor, onClose }: AiDialogProps) {
         prompt: AI_PROMPT_ACTIONS.includes(action) ? prompt : undefined,
       });
       const { markdownToHtml } = await import('../docs/importers');
-      const html = await markdownToHtml(reply.text);
-      if (id === request.current) setResult({ markdown: reply.text, html, action });
+      const html = await markdownToHtml(reply.text, { untrustedAi: true });
+      const { exportMarkdown } = await import('../docs/exporters');
+      if (id === request.current) setResult({ markdown: exportMarkdown(html), html, action });
     } catch (caught) {
       if (id === request.current) setError(errorMessage(caught));
     } finally {
