@@ -115,6 +115,47 @@ export const DOC_TEMPLATES: (() => DocTemplate)[] = [
 <h2>Risks</h2>
 <blockquote><p>List the main risks and how you will mitigate them.</p></blockquote>`,
   }),
+  () => ({
+    id: 'scrapbook',
+    name: 'Scrapbook',
+    title: 'My scrapbook',
+    description: 'Photos, captions and keepsakes',
+    html: `
+<h1 style="text-align: center">✨ My Scrapbook ✨</h1>
+<p style="text-align: center"><span style="color: #a142f4"><em>A collection of favourite moments</em></span></p>
+<p style="text-align: center"><mark data-color="#fde68a" style="background-color: #fde68a">Started ${today()}</mark></p>
+<hr>
+<h2>📸 Memory: Title of the moment</h2>
+<p><strong>When:</strong> Date · <strong>Where:</strong> Place · <strong>With:</strong> @name</p>
+<table><tbody><tr><td><p style="text-align: center">📷 Paste or drop a photo here</p></td><td><p style="text-align: center">📷 Paste or drop a photo here</p></td></tr><tr><td><p style="text-align: center"><em>Caption for the first photo</em></p></td><td><p style="text-align: center"><em>Caption for the second photo</em></p></td></tr></tbody></table>
+<blockquote><p>"A favourite quote, joke or something someone said that day."</p></blockquote>
+<p>Write the story of this moment: what happened, how it felt and why you want to remember it.</p>
+<h2>💌 Keepsakes</h2>
+<ul><li><p>🎟️ Tickets, programmes or receipts</p></li><li><p>🍂 Pressed flowers, postcards or notes</p></li><li><p>🎵 The song that was playing</p></li></ul>
+<h2>🌟 Favourite things right now</h2>
+<table><tbody><tr><th><p>Food</p></th><th><p>Song</p></th><th><p>Place</p></th><th><p>Friend</p></th></tr><tr><td><p></p></td><td><p></p></td><td><p></p></td><td><p></p></td></tr></tbody></table>
+<h2>📝 Little notes</h2>
+<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p>Something I want to do again</p></li><li data-type="taskItem" data-checked="false"><p>Someone I want to thank</p></li></ul>`,
+  }),
+  () => ({
+    id: 'travel-scrapbook',
+    name: 'Travel scrapbook',
+    title: 'Travel scrapbook',
+    description: 'Trip highlights day by day',
+    html: `
+<h1 style="text-align: center">🗺️ Trip to Destination</h1>
+<p style="text-align: center"><span style="color: #1a73e8"><em>Start date – End date · Travelling with @name</em></span></p>
+<table><tbody><tr><td><p style="text-align: center">📷 Cover photo</p></td></tr></tbody></table>
+<h2>✈️ Day 1 – Place</h2>
+<table><tbody><tr><td><p style="text-align: center">📷 Photo</p></td><td><p><mark data-color="#c2e7ff" style="background-color: #c2e7ff"><strong>Highlight of the day</strong></mark></p><p>What you saw, ate and discovered.</p></td></tr></tbody></table>
+<h2>🏞️ Day 2 – Place</h2>
+<table><tbody><tr><td><p><mark data-color="#c2e7ff" style="background-color: #c2e7ff"><strong>Highlight of the day</strong></mark></p><p>What you saw, ate and discovered.</p></td><td><p style="text-align: center">📷 Photo</p></td></tr></tbody></table>
+<h2>🍜 Food we loved</h2>
+<ul><li><p>Dish — where we had it</p></li></ul>
+<h2>🧳 Souvenirs &amp; tickets</h2>
+<ul><li><p>Souvenir or ticket stub</p></li></ul>
+<blockquote><p>Best memory of the trip: …</p></blockquote>`,
+  }),
 ];
 
 /** The first page of a new workspace. */

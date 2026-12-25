@@ -22,7 +22,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 - **Find and replace**, outline, word count, zoom, full screen, a viewing mode, non-printing characters, spell check (the browser's), page setup (paper size, orientation and margins) and printing.
 - **Import** Word (.docx), Markdown, HTML and text files.
 - **Download** as PDF, .docx, .html, .md or .txt. The PDF is made in the browser, with the document's formatting and page setup, bookmarks for its headings and page numbers in its table of contents.
-- **Templates:** letter, meeting notes, project proposal and résumé.
+- **Templates:** letter, meeting notes, project proposal, résumé, scrapbook and travel scrapbook.
 
 ### Code and text files
 

@@ -508,3 +508,54 @@ test('finds documents by their content from the home page', async ({ page }) => 
   await expect(result).toContainText(word);
   await snap(page, 'home-search');
 });
+
+test('starts a scrapbook from its template and adds a photo to it', async ({ page }) => {
+  await page.goto('/');
+  await snap(page, 'home-templates');
+  await page.getByTestId('template-scrapbook').click();
+  await expect(page).toHaveURL(/\/d\/[\w-]+$/);
+  await waitForSync(page);
+
+  await expect(page.getByRole('textbox', { name: 'File name' })).toHaveValue('My scrapbook');
+  const editor = docEditor(page);
+  await expect(editor.locator('h1')).toHaveText('✨ My Scrapbook ✨');
+  await expect(editor.locator('h2')).toHaveText([
+    '📸 Memory: Title of the moment',
+    '💌 Keepsakes',
+    '🌟 Favourite things right now',
+    '📝 Little notes',
+  ]);
+  await expect(editor.locator('mark')).toContainText('Started');
+  await expect(editor.locator('ul[data-type="taskList"] li')).toHaveCount(2);
+
+  // Each photo placeholder is a table cell that takes a pasted image.
+  const placeholder = editor.locator('td p', { hasText: '📷 Paste or drop a photo here' }).first();
+  await placeholder.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.press('Backspace');
+  await pasteImages(editor, ['Beach day']);
+  await expect(editor.locator('td img[alt="Beach day"]')).toBeVisible();
+  await expect(editor.locator('td p', { hasText: '📷 Paste or drop a photo here' })).toHaveCount(1);
+  await expect(page.getByTestId('save-status')).toHaveText('Saved');
+  await snap(page, 'scrapbook');
+
+  await page.reload();
+  await waitForSync(page);
+  await expect(docEditor(page).locator('td img[alt="Beach day"]')).toBeVisible();
+  await expect(docEditor(page).locator('h1')).toHaveText('✨ My Scrapbook ✨');
+});
+
+test('starts a travel scrapbook from its template', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('template-travel-scrapbook').click();
+  await expect(page).toHaveURL(/\/d\/[\w-]+$/);
+  await waitForSync(page);
+
+  await expect(page.getByRole('textbox', { name: 'File name' })).toHaveValue('Travel scrapbook');
+  const editor = docEditor(page);
+  await expect(editor.locator('h1')).toHaveText('🗺️ Trip to Destination');
+  await expect(editor.locator('h2').first()).toHaveText('✈️ Day 1 – Place');
+  await expect(editor.locator('td p', { hasText: '📷' })).toHaveCount(3);
+  await snap(page, 'travel-scrapbook');
+});
