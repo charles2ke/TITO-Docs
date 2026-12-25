@@ -259,6 +259,16 @@
   color: #a142f4;
 }
 
+.template-scrapbook {
+  background: linear-gradient(135deg, #fef7e0, #fce8f3);
+  color: #d01884;
+}
+
+.template-travel-scrapbook {
+  background: linear-gradient(135deg, #e6f4ea, #e8f0fe);
+  color: #1a73e8;
+}
+
 .template-workspace {
   background: linear-gradient(135deg, #f3e8fd, #e8f0fe);
   color: #8e44ef;
