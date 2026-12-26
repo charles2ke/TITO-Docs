@@ -24,6 +24,7 @@ import type * as Y from 'yjs';
 import {
   Binary,
   Bookmark,
+  BookOpen,
   Braces,
   CalendarPlus,
   CaseSensitive,
@@ -159,6 +160,8 @@ export interface CodeMenuContext {
   detectedLanguage: string | null;
   /** The name of the language in use. */
   languageName: string;
+  /** The file is shown as Markdown, so it can be previewed. */
+  isMarkdown: boolean;
   setLanguage: (language: string | null) => void;
   theme: ThemeSetting;
   setTheme: (theme: ThemeSetting) => void;
@@ -507,6 +510,11 @@ export function buildCodeMenus(ctx: CodeMenuContext): MenuBarMenu[] {
       { label: 'Folding margin', checked: settings.folding, onSelect: toggle('folding') },
       { label: 'Highlight current line', checked: settings.activeLine, onSelect: toggle('activeLine') },
       { label: 'Document map', icon: icon(MapIcon), checked: settings.minimap, onSelect: toggle('minimap'), testId: 'menu-minimap' },
+      ...(ctx.isMarkdown
+        ? ([
+            { label: 'Markdown preview', icon: icon(BookOpen), checked: settings.markdownPreview, onSelect: toggle('markdownPreview'), testId: 'menu-markdown-preview' },
+          ] satisfies MenuEntry[])
+        : []),
       { type: 'separator' },
       { label: 'Fold all', shortcut: keyLabel(KEYS.foldAll), onSelect: command(foldAll) },
       { label: 'Unfold all', shortcut: keyLabel(KEYS.unfoldAll), onSelect: command(unfoldAll) },
@@ -753,6 +761,15 @@ export function CodeToolbar({ ctx }: { ctx: CodeMenuContext }) {
         onClick={focus(() => ctx.updateSettings({ minimap: !settings.minimap }))}
         testId="tool-minimap"
       />
+      {ctx.isMarkdown && (
+        <ToolButton
+          label="Markdown preview"
+          icon={<BookOpen size={size} />}
+          active={settings.markdownPreview}
+          onClick={focus(() => ctx.updateSettings({ markdownPreview: !settings.markdownPreview }))}
+          testId="tool-markdown-preview"
+        />
+      )}
       <ToolDivider />
       <ToolButton
         label={ctx.recording ? 'Stop recording' : 'Start recording'}

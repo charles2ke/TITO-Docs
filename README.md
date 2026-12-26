@@ -42,6 +42,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - Auto-closing brackets and auto-completion.
 - **Bookmarks:** toggle them, jump between them, invert them, and copy or remove the bookmarked lines.
 - **View:** word wrap, visible spaces, tabs and line endings, indent guides, line numbers, folding, a document map, zoom, and light and dark themes.
+- **Markdown preview:** for Markdown files, View → Markdown preview (or the book button on the toolbar) shows the rendered Markdown beside the editor, updating as anyone types. It supports GitHub-flavoured Markdown (tables, task lists, strikethrough). Raw HTML is sanitised: scripts, event handlers, forms and embeds are removed, and links open in a new tab.
 - **Line endings and encodings:** line endings (Windows, Unix, classic Mac) and encodings (UTF-8 with or without BOM, UTF-16 LE and BE) are detected when you open a file and used when you download it.
 - **Tools:**
   - SHA-1, SHA-256, SHA-384 and SHA-512 hashes.
@@ -222,6 +223,9 @@ On every pull request, CI:
 - The .docx export hasn't been tested in Microsoft Word, and the PDF download has only been checked with pdf.js.
 - The PDF download draws every font as Arimo, Tinos or Cousine (which have the widths of Arial, Times New Roman and Courier New), so other fonts look different. Code blocks are light, as in the .docx download. Images from other sites become links.
 - The PDF download can't show characters that its fonts lack, such as Chinese, Japanese and Korean, and right-to-left text may come out in the wrong order. It warns about both and suggests printing to PDF instead.
+
+**Code and text files**
+- The Markdown preview doesn't scroll along with the editor, and images in it load from wherever they're hosted, so an image someone adds can tell its host when the file is viewed.
 
 **Workspaces**
 - Components aren't included in version history, search or downloads.
