@@ -23,6 +23,7 @@ import { LinkBubble, TableBubble, TextBubble } from '../editor/EditorBubbles';
 import { buildExtensions, contentExtensions, pickImage } from '../editor/extensions';
 import { FindReplaceBar } from '../editor/FindReplaceBar';
 import { LinkDialog, selectLink } from '../editor/LinkDialog';
+import { AiDialog, aiAvailable, useAiProviders } from '../editor/AiDialog';
 import { basicSlashItems } from '../editor/slashItems';
 import { DOC_IMPORT_ACCEPT, stripExtension } from '../lib/files';
 import { setInitialContent, takeInitialContent } from '../lib/templates';
@@ -113,6 +114,7 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
   const canEditFile = canEdit(file.role) && !file.trashedAt && !status.denied;
   const canCommentFile = canComment(file.role) && !file.trashedAt && !status.denied;
   const isOwner = file.role === 'owner';
+  const aiProviders = useAiProviders();
 
   const threads = useMemo<ThreadsMap>(() => commentsRoom.doc.getMap<Y.Map<unknown>>(THREADS_FIELD), [commentsRoom]);
   const meta = useMemo(() => room.doc.getMap<unknown>(META_FIELD), [room]);
@@ -149,7 +151,12 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
         placeholder: 'Type “/” for commands',
         threads,
         onActivateComment: activateComment,
-        slashItems: () => basicSlashItems({ onImage: (target) => void pickImage(target, toast.error), documentBlocks: true }),
+        slashItems: () =>
+          basicSlashItems({
+            onImage: (target) => void pickImage(target, toast.error),
+            documentBlocks: true,
+            onAi: aiAvailable() ? () => setDialog('ai') : undefined,
+          }),
         onError: toast.error,
       }),
     [room, awarenessUser, threads, activateComment, toast],
@@ -460,6 +467,7 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
     canEditFile,
     canComment: canCommentFile,
     isOwner,
+    ai: aiProviders.length > 0,
     mode,
     setMode,
     zoom,
@@ -655,6 +663,7 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
           onClose={closeDialog}
         />
       )}
+      {dialog === 'ai' && <AiDialog editor={editor} onClose={closeDialog} />}
       {dialog === 'versions' && (
         <VersionHistory file={file} renderPreview={(doc) => <DocPreview doc={doc} />} onRestore={restoreVersion} onClose={closeDialog} />
       )}

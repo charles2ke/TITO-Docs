@@ -59,6 +59,8 @@ export interface CodeSettings {
   folding: boolean;
   autocomplete: boolean;
   closeBrackets: boolean;
+  /** Show the rendered Markdown beside Markdown files. */
+  markdownPreview: boolean;
   /** Font size, in percent of the default size. */
   zoom: number;
 }
@@ -74,6 +76,7 @@ export const DEFAULT_CODE_SETTINGS: CodeSettings = {
   folding: true,
   autocomplete: true,
   closeBrackets: true,
+  markdownPreview: false,
   zoom: 100,
 };
 

@@ -1,4 +1,6 @@
 import type {
+  AiProviderInfo,
+  AiRequest,
   ComponentType,
   FileDetails,
   FileMeta,
@@ -111,6 +113,9 @@ export const api = {
 
   pages: (workspaceId: string) => request<{ pages: FileMeta[] }>('GET', `/files/${workspaceId}/pages`),
   trashedPages: (workspaceId: string) => request<{ pages: FileMeta[] }>('GET', `/files/${workspaceId}/trashed-pages`),
+  aiProviders: () => request<{ providers: AiProviderInfo[] }>('GET', '/ai'),
+  aiComplete: (input: AiRequest) => request<{ text: string }>('POST', '/ai/complete', input),
+
   searchUsers: (q: string) => request<{ users: PublicUser[] }>('GET', `/users${query({ q })}`),
 
   async upload(file: Blob): Promise<string> {

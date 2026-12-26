@@ -42,6 +42,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - Auto-closing brackets and auto-completion.
 - **Bookmarks:** toggle them, jump between them, invert them, and copy or remove the bookmarked lines.
 - **View:** word wrap, visible spaces, tabs and line endings, indent guides, line numbers, folding, a document map, zoom, and light and dark themes.
+- **Markdown preview:** for Markdown files, View → Markdown preview (or the book button on the toolbar) shows the rendered Markdown beside the editor, updating as anyone types. It supports GitHub-flavoured Markdown (tables, task lists, strikethrough). Raw HTML is sanitised: scripts, event handlers, forms and embeds are removed, and links open in a new tab.
 - **Line endings and encodings:** line endings (Windows, Unix, classic Mac) and encodings (UTF-8 with or without BOM, UTF-16 LE and BE) are detected when you open a file and used when you download it.
 - **Tools:**
   - SHA-1, SHA-256, SHA-384 and SHA-512 hashes.
@@ -74,6 +75,12 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 - **Real-time collaboration:** live cursors with names, and the avatars of everyone in the file.
 - **Sharing:** invite people as viewers, commenters or editors, or turn on link sharing for everyone signed in. Access changes apply to files that are already open, right away.
 - **Home:** your recent files, your own files, files shared with you, starred files and the trash, with search by name and content.
+- **AI assistant** (when the server has an AI provider set up, see [AI providers](#ai-providers)): in documents (**Tools > AI assistant…**) and workspace pages (**More options > AI assistant…**), or type `/ai`. Pick OpenAI, Anthropic Claude, Google Gemini or Microsoft 365 Copilot, then:
+  - **Create:** write new text from an instruction, or continue the text.
+  - **Read:** summarize the text, or ask a question about it.
+  - **Update:** improve the writing, fix spelling and grammar, make it shorter or longer, translate it, or change it as you describe.
+
+  It works on the selected text, or on the whole document when nothing is selected. Replace the selection with the reply, insert it below or copy it.
 - **Accounts and settings:** accounts with a username and password, a light, dark or system theme, and a keyboard shortcuts list.
 
 ## Running it
@@ -134,10 +141,44 @@ Set these environment variables to configure the server:
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
 
+### AI providers
+
+The AI assistant appears when at least one provider is set up. Requests go through the server, so keys never reach the browser.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | (none) | Turns on OpenAI. |
+| `OPENAI_MODEL` | `gpt-5-mini` | The model to use. |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | API root, for compatible services (such as Azure OpenAI's v1 API). |
+| `ANTHROPIC_API_KEY` | (none) | Turns on Anthropic Claude. |
+| `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | The model to use. |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com/v1` | API root. |
+| `GEMINI_API_KEY` | (none) | Turns on Google Gemini. |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | The model to use. |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | API root. |
+| `M365_COPILOT_ACCESS_TOKEN` | (none) | Turns on Microsoft 365 Copilot with a Microsoft Graph access token. It expires after about an hour, so it's only useful for trying it out. |
+| `M365_REFRESH_TOKEN`, `M365_TENANT_ID`, `M365_CLIENT_ID` | (none) | Turn on Microsoft 365 Copilot and keep it working: the server gets new access tokens with the refresh token. |
+| `M365_CLIENT_SECRET` | (none) | The app's client secret, for confidential (web) app registrations. |
+| `M365_ALLOWED_USER_IDS` | (none) | Comma-separated TitoDocs user IDs permitted to use the configured Microsoft 365 Copilot account. |
+| `M365_TIME_ZONE` | the server's | Time zone that Copilot uses for dates. |
+| `AI_REQUESTS_PER_HOUR` | `100` | AI requests each user can make per hour. `0` turns the assistant off for everyone. |
+
+**Microsoft 365 Copilot** uses the [Copilot Chat API](https://learn.microsoft.com/microsoft-365-copilot/extensibility/api/ai-services/chat/overview) in Microsoft Graph (beta). It needs a Microsoft 365 Copilot license and an app registration with these delegated permissions: `Sites.Read.All`, `Mail.Read`, `People.Read.All`, `OnlineMeetingTranscript.Read.All`, `Chat.Read`, `ChannelMessage.Read.All` and `ExternalItem.Read.All`. Get the refresh token by signing in to the app as a user with the `offline_access` scope as well. Requests run as that user, and Copilot can draw on what that user can see in Microsoft 365, so use an account made for the purpose.
+
+Microsoft 365 Copilot uses one shared delegated Microsoft account, not each user's identity.
+Only explicitly listed user IDs may use it; an empty list denies everyone. Obtain each ID
+from the signed-in user's `/api/auth/me` response, and restart the server after changing the
+list. Use a dedicated Microsoft account without access to sensitive mail or files: even an
+authorized user or instructions embedded in a shared document can cause Copilot to disclose
+data available to that account.
+
+**Privacy.** The text the assistant works on (the selection, or the whole document) is sent to the chosen provider, under that provider's terms. Tell your users which providers are on.
+
 **Sign-ups and rate limits.** Anyone who can reach the server can create an account. Once everyone has signed up, set `ALLOW_REGISTRATION=false`. The server allows:
 - 10 sign-in attempts per user and address every 15 minutes.
 - 30 sign-in attempts per address every 15 minutes, across all users.
 - 20 sign-ups per address per hour.
+- `AI_REQUESTS_PER_HOUR` AI requests per user (100 by default).
 
 **Behind a reverse proxy:**
 - Forward WebSocket upgrades on `/collab`, which live editing uses.
@@ -183,9 +224,17 @@ On every pull request, CI:
 - The PDF download draws every font as Arimo, Tinos or Cousine (which have the widths of Arial, Times New Roman and Courier New), so other fonts look different. Code blocks are light, as in the .docx download. Images from other sites become links.
 - The PDF download can't show characters that its fonts lack, such as Chinese, Japanese and Korean, and right-to-left text may come out in the wrong order. It warns about both and suggests printing to PDF instead.
 
+**Code and text files**
+- The Markdown preview doesn't scroll along with the editor, and images in it load from wherever they're hosted, so an image someone adds can tell its host when the file is viewed.
+
 **Workspaces**
 - Components aren't included in version history, search or downloads.
 - Dragging a block re-creates it, so text someone else types into that block at the same moment is lost.
+
+**AI assistant**
+- The server tests and end-to-end tests use stand-ins for the providers' APIs. The assistant hasn't been tried with real OpenAI, Anthropic, Gemini or Microsoft 365 Copilot accounts, and the default model names may need changing as providers retire models.
+- The Microsoft 365 Copilot Chat API is in beta and may change. The users in `M365_ALLOWED_USER_IDS` share the one configured Microsoft 365 account.
+- Replies arrive all at once, not word by word, and the assistant doesn't see comments, components or images.
 
 **Collaboration**
 - An edit made at the very moment someone's access is lowered is not saved.

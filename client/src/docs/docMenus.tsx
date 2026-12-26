@@ -43,6 +43,7 @@ import {
   Expand,
   Sigma,
   CaseSensitive,
+  Sparkles,
 } from 'lucide-react';
 import type { MenuBarMenu, MenuEntry } from '../components/Menu';
 import { changeCase, clearFormatting, clipboardCommand, pasteFromClipboard } from '../editor/commands';
@@ -54,7 +55,7 @@ import { ALIGNMENT_ICONS } from './Toolbar';
 
 export type DownloadFormat = 'docx' | 'pdf' | 'html' | 'md' | 'txt';
 
-export type DocDialog = 'link' | 'pageSetup' | 'wordCount' | 'shortcuts' | 'specialCharacters' | 'imageUrl' | 'altText' | 'versions' | 'nameVersion' | 'trash';
+export type DocDialog = 'link' | 'pageSetup' | 'wordCount' | 'shortcuts' | 'specialCharacters' | 'imageUrl' | 'altText' | 'versions' | 'nameVersion' | 'trash' | 'ai';
 
 export interface DocMenuContext {
   editor: Editor;
@@ -62,6 +63,8 @@ export interface DocMenuContext {
   canEditFile: boolean;
   canComment: boolean;
   isOwner: boolean;
+  /** The server has an AI provider. */
+  ai: boolean;
   mode: DocMode;
   setMode: (mode: DocMode) => void;
   zoom: number;
@@ -433,6 +436,12 @@ export function buildDocMenus(ctx: DocMenuContext): MenuBarMenu[] {
   const tools = (): MenuEntry[] => [
     { label: 'Word count', icon: icon(Sigma), shortcut: shortcut('Mod-Shift-c'), onSelect: () => ctx.openDialog('wordCount'), testId: 'menu-word-count' },
     { label: 'Spell check', icon: icon(SpellCheck), checked: ctx.spellcheck, onSelect: ctx.toggleSpellcheck },
+    ...(ctx.ai
+      ? ([
+          { type: 'separator' },
+          { label: 'AI assistant…', icon: icon(Sparkles), onSelect: () => ctx.openDialog('ai'), testId: 'menu-ai' },
+        ] satisfies MenuEntry[])
+      : []),
   ];
 
   const help = (): MenuEntry[] => [

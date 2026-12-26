@@ -1,8 +1,10 @@
 import express, { type Express, type RequestHandler } from 'express';
+import { AiService } from './ai.ts';
 import type { Collab } from './collab.ts';
 import type { Config } from './config.ts';
 import type { DB } from './db.ts';
 import { authenticate, errorHandler, notFound, originGuard } from './http.ts';
+import { aiRoutes } from './routes/ai.ts';
 import { authRoutes } from './routes/auth.ts';
 import { fileRoutes } from './routes/files.ts';
 import { uploadRoutes, userRoutes } from './routes/misc.ts';
@@ -55,6 +57,7 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
   app.use('/api/auth', authRoutes(db, config, collab));
   app.use('/api/files', fileRoutes(db, collab));
   app.use('/api/users', userRoutes(db));
+  app.use('/api/ai', aiRoutes(new AiService(config.ai), config.ai));
   app.use('/api', (_req, _res, next) => next(notFound()));
   app.use('/uploads', uploads.files);
 

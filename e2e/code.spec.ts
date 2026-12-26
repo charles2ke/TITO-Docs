@@ -124,3 +124,50 @@ test('ignores stale file metadata when switching tabs quickly', async ({ page })
   await waitForSync(page);
   await page.unroute((url) => url.pathname === `/api/files/${firstId}`);
 });
+
+test('previews Markdown files live, without running embedded HTML', async ({ page }) => {
+  await newCodeFile(page, 'Markdown');
+  await expect(page.getByTestId('status-language')).toHaveText('Markdown');
+  await expect(page.getByTestId('markdown-preview')).toHaveCount(0);
+
+  const content = page.getByTestId('code-editor').locator('.cm-content');
+  await content.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(
+    '\n## Features\n\n- **Bold** item\n- [x] Done task\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<img src="x" onerror="window.__xss = 1">\n<script>window.__xss = 2</script>\n<div style="position:fixed;inset:0"><span style="color:red">Safe text</span></div>\n',
+  );
+
+  await page.getByTestId('tool-markdown-preview').click();
+  const preview = page.getByTestId('markdown-preview');
+  await expect(preview.locator('h1')).toHaveText('Project');
+  await expect(preview.locator('h2')).toHaveText('Features');
+  await expect(preview.locator('li strong')).toHaveText('Bold');
+  await expect(preview.locator('input[type="checkbox"]')).toBeChecked();
+  await expect(preview.locator('input[type="checkbox"]')).toBeDisabled();
+  await expect(preview.locator('td')).toHaveText(['1', '2']);
+  await expect(preview.locator('script')).toHaveCount(0);
+  await expect(preview.locator('[onerror]')).toHaveCount(0);
+  await expect(preview.locator('div div')).toContainText('Safe text');
+  await expect(preview.locator('div div[style], div span[style]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+
+  // The preview follows edits as they happen.
+  await content.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText('\n\n### Live update\n');
+  await expect(preview.locator('h3')).toHaveText('Live update');
+  await snap(page, 'code-markdown-preview');
+
+  // The View menu turns it off again, and the choice is remembered.
+  await pickMenu(page, ['View', 'Markdown preview']);
+  await expect(preview).toHaveCount(0);
+  await page.reload();
+  await waitForSync(page);
+  await expect(page.getByTestId('markdown-preview')).toHaveCount(0);
+  await expect(page.getByTestId('tool-markdown-preview')).toBeVisible();
+});
+
+test('only offers the Markdown preview for Markdown files', async ({ page }) => {
+  await newCodeFile(page, 'Python script');
+  await expect(page.getByTestId('tool-markdown-preview')).toHaveCount(0);
+});

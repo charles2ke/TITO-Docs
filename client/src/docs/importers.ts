@@ -20,12 +20,26 @@ export const textToHtml = (text: string): string =>
     .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`)
     .join('');
 
-export async function markdownToHtml(markdown: string): Promise<string> {
+export async function markdownToHtml(markdown: string, options?: { untrustedAi?: boolean }): Promise<string> {
   const { marked } = await import('marked');
-  const html = await marked.parse(markdown, { gfm: true, breaks: false });
+  const renderer = options?.untrustedAi ? new marked.Renderer() : undefined;
+  if (renderer) {
+    renderer.image = () => '';
+    renderer.html = () => '';
+  }
+  const html = await marked.parse(markdown, { gfm: true, breaks: false, renderer });
   // GitHub-style task lists ("- [ ] item") become TipTap task items. This runs before sanitising,
   // which strips <input> elements.
   const container = parseInert(html);
+  if (options?.untrustedAi) {
+    for (const link of container.querySelectorAll('a[href]')) {
+      try {
+        if (new URL(link.getAttribute('href')!, window.location.href).origin !== window.location.origin) link.removeAttribute('href');
+      } catch {
+        link.removeAttribute('href');
+      }
+    }
+  }
   for (const list of container.querySelectorAll('ul')) {
     const items = [...list.children].filter((child) => child.tagName === 'LI');
     if (!items.length || !items.every((item) => item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]'))) continue;

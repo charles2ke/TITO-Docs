@@ -28,6 +28,7 @@ import { useTheme } from '../theme';
 import { buildCodeMenus, CodeToolbar, LOADING_MENUS, type CodeDialog, type CodeMenuContext } from './codeMenus';
 import { columnInsert, columnTargets, goToLine, selectionOrDocument } from './commands';
 import { CompareView } from './CompareView';
+import { MarkdownPreview } from './MarkdownPreview';
 import {
   CODE_SHORTCUTS,
   ColumnEditorDialog,
@@ -188,6 +189,7 @@ function CodeEditor({ state, file, tabs, onCloseTab, room }: CodeRoomProps & { r
   const language = useMemo(() => resolveLanguage(languageSetting, file.title), [languageSetting, file.title]);
   const detected = useMemo(() => detectLanguage(file.title)?.name ?? null, [file.title]);
   const languageName = language?.name ?? PLAIN_TEXT;
+  const isMarkdown = language?.name === 'Markdown';
 
   const editable = loaded && canEditFile;
   const config = useMemo<EditorConfig>(() => ({ settings, file: fileSettings, dark, editable }), [settings, fileSettings, dark, editable]);
@@ -625,6 +627,7 @@ function CodeEditor({ state, file, tabs, onCloseTab, room }: CodeRoomProps & { r
           languageSetting,
           detectedLanguage: detected,
           languageName,
+          isMarkdown,
           setLanguage,
           theme: theme.setting,
           setTheme: theme.setSetting,
@@ -674,7 +677,10 @@ function CodeEditor({ state, file, tabs, onCloseTab, room }: CodeRoomProps & { r
       {ctx ? <CodeToolbar ctx={ctx} /> : <div className="app-toolbar code-toolbar no-print" aria-hidden="true" />}
       <Tabs tabs={tabs} current={file.id} onClose={onCloseTab} onNew={() => void newFile()} />
       <div className="code-body">
-        <div className="code-editor-host" ref={host} data-testid="code-editor" />
+        <div className={`code-main ${isMarkdown && settings.markdownPreview ? 'with-preview' : ''}`}>
+          <div className="code-editor-host" ref={host} data-testid="code-editor" />
+          {view && isMarkdown && settings.markdownPreview && <MarkdownPreview ytext={ytext} zoom={settings.zoom} />}
+        </div>
         {!view && !status.denied && (
           <div className="code-loading">
             <Spinner label="Loading file" />

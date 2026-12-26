@@ -16,6 +16,7 @@ import {
   Pilcrow,
   Quote,
   Scissors,
+  Sparkles,
   Table,
 } from 'lucide-react';
 import type { SlashItem } from './suggestions';
@@ -25,6 +26,8 @@ export interface SlashOptions {
   onImage?: (editor: Editor) => void;
   /** Documents only: page breaks and tables of contents. */
   documentBlocks?: boolean;
+  /** Opens the AI assistant (offered when the server has an AI provider). */
+  onAi?: (editor: Editor) => void;
 }
 
 const ICON = 18;
@@ -33,7 +36,7 @@ export const today = (): string =>
   new Date().toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
 
 /** Blocks offered by the "/" menu in documents and Loop pages. */
-export function basicSlashItems({ onImage, documentBlocks = false }: SlashOptions = {}): SlashItem[] {
+export function basicSlashItems({ onImage, documentBlocks = false, onAi }: SlashOptions = {}): SlashItem[] {
   const basic = 'Basic blocks';
   const insert = 'Insert';
   const items: SlashItem[] = [
@@ -192,6 +195,17 @@ export function basicSlashItems({ onImage, documentBlocks = false }: SlashOption
         run: (editor) => editor.chain().focus().setPageBreak().run(),
       },
     );
+  }
+  if (onAi) {
+    items.push({
+      id: 'ai',
+      title: 'Write with AI',
+      description: 'Ask the AI assistant to write',
+      icon: <Sparkles size={ICON} />,
+      group: 'AI',
+      keywords: 'ai assistant generate copilot gpt openai claude anthropic gemini',
+      run: onAi,
+    });
   }
   return items;
 }

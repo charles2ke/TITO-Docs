@@ -19,6 +19,76 @@ export interface Config {
   trustProxy: boolean;
   maxUploadBytes: number;
   sessionDays: number;
+  ai: AiConfig;
+}
+
+export interface AiKeyProvider {
+  apiKey: string;
+  model: string;
+  /** API root, for proxies and compatible services (such as Azure OpenAI's v1 API). */
+  baseUrl: string;
+}
+
+export interface M365Provider {
+  allowedUserIds: string[];
+  /** A delegated Microsoft Graph access token (expires after about an hour). */
+  accessToken?: string;
+  /** Or a refresh token for the account, which the server trades for access tokens as needed. */
+  refreshToken?: string;
+  tenantId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  graphUrl: string;
+  loginUrl: string;
+  timeZone: string;
+}
+
+/** AI providers are enabled by setting their keys; the keys stay on the server. */
+export interface AiConfig {
+  openai?: AiKeyProvider;
+  anthropic?: AiKeyProvider;
+  gemini?: AiKeyProvider;
+  m365?: M365Provider;
+  requestsPerHour: number;
+}
+
+const env = (name: string): string | undefined => process.env[name]?.trim() || undefined;
+const trimSlash = (url: string): string => url.replace(/\/+$/, '');
+
+function keyProvider(prefix: string, model: string, baseUrl: string): AiKeyProvider | undefined {
+  const apiKey = env(`${prefix}_API_KEY`);
+  if (!apiKey) return undefined;
+  return { apiKey, model: env(`${prefix}_MODEL`) ?? model, baseUrl: trimSlash(env(`${prefix}_BASE_URL`) ?? baseUrl) };
+}
+
+function m365Provider(): M365Provider | undefined {
+  const accessToken = env('M365_COPILOT_ACCESS_TOKEN');
+  const refreshToken = env('M365_REFRESH_TOKEN');
+  const tenantId = env('M365_TENANT_ID');
+  const clientId = env('M365_CLIENT_ID');
+  if (!accessToken && !(refreshToken && tenantId && clientId)) return undefined;
+  return {
+    accessToken,
+    refreshToken,
+    tenantId,
+    clientId,
+    clientSecret: env('M365_CLIENT_SECRET'),
+    allowedUserIds: (env('M365_ALLOWED_USER_IDS') ?? '').split(',').map((id) => id.trim()).filter(Boolean),
+    graphUrl: trimSlash(env('M365_GRAPH_URL') ?? 'https://graph.microsoft.com/beta'),
+    loginUrl: trimSlash(env('M365_LOGIN_URL') ?? 'https://login.microsoftonline.com'),
+    timeZone: env('M365_TIME_ZONE') ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+  };
+}
+
+export function loadAiConfig(): AiConfig {
+  const requestsPerHour = Number(env('AI_REQUESTS_PER_HOUR') ?? 100);
+  return {
+    openai: keyProvider('OPENAI', 'gpt-5-mini', 'https://api.openai.com/v1'),
+    anthropic: keyProvider('ANTHROPIC', 'claude-sonnet-4-5', 'https://api.anthropic.com/v1'),
+    gemini: keyProvider('GEMINI', 'gemini-2.5-flash', 'https://generativelanguage.googleapis.com/v1beta'),
+    m365: m365Provider(),
+    requestsPerHour: Number.isFinite(requestsPerHour) && requestsPerHour >= 0 ? requestsPerHour : 100,
+  };
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
@@ -37,6 +107,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     trustProxy: flag('TRUST_PROXY', false),
     maxUploadBytes: Number(process.env.MAX_UPLOAD_MB ?? 10) * 1024 * 1024,
     sessionDays: 30,
+    ai: loadAiConfig(),
     ...overrides,
   };
 }
