@@ -134,7 +134,7 @@ test('previews Markdown files live, without running embedded HTML', async ({ pag
   await content.click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.insertText(
-    '\n## Features\n\n- **Bold** item\n- [x] Done task\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<img src="x" onerror="window.__xss = 1">\n<script>window.__xss = 2</script>\n',
+    '\n## Features\n\n- **Bold** item\n- [x] Done task\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<img src="x" onerror="window.__xss = 1">\n<script>window.__xss = 2</script>\n<div style="position:fixed;inset:0"><span style="color:red">Safe text</span></div>\n',
   );
 
   await page.getByTestId('tool-markdown-preview').click();
@@ -147,6 +147,8 @@ test('previews Markdown files live, without running embedded HTML', async ({ pag
   await expect(preview.locator('td')).toHaveText(['1', '2']);
   await expect(preview.locator('script')).toHaveCount(0);
   await expect(preview.locator('[onerror]')).toHaveCount(0);
+  await expect(preview.locator('div div')).toContainText('Safe text');
+  await expect(preview.locator('div div[style], div span[style]')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 
   // The preview follows edits as they happen.

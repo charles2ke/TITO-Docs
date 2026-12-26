@@ -9,6 +9,7 @@ export async function renderMarkdown(markdown: string): Promise<DocumentFragment
   const fragment = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'iframe', 'object', 'embed'],
+    FORBID_ATTR: ['style'],
     RETURN_DOM_FRAGMENT: true,
   });
   // Task list check boxes are shown, not ticked; other inputs (from raw HTML) are removed.
