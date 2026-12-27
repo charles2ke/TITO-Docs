@@ -4,6 +4,7 @@ import { MessageType, type HocuspocusProvider } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { commentsUpdateAllowed } from '../comments.ts';
+import { resetPassword } from '../reset-password.ts';
 import { CODE_FIELD, THREADS_FIELD, commentsDocName } from '../../shared/types.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
@@ -494,6 +495,17 @@ describe('collaboration', () => {
 
     ownerConnection.destroy();
     revokedConnection.destroy();
+  });
+
+  it('disconnects collaboration sockets after an admin password reset', async () => {
+    const victim = await Client.register(server.url, 'reset-victim');
+    const file = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const connection = connect(server, victim, file.id);
+    await connection.synced;
+    assert.ok(await resetPassword(server.db, 'reset-victim'));
+
+    await waitFor(() => !connections(file.id)['reset-victim'], 40_000);
+    connection.destroy();
   });
 
   it('keeps trashed files open read-only to the owner only, until restored', async () => {

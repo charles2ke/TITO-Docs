@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer, request as proxyRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
-import { RateLimiter } from '../http.ts';
+import { isAllowedOrigin, RateLimiter } from '../http.ts';
+import { loadConfig } from '../config.ts';
 import { Client, startTestServer, type TestServer } from './helpers.ts';
 
 let server: TestServer;
@@ -17,6 +20,79 @@ before(async () => {
 
 after(async () => {
   await server.stop();
+});
+
+describe('health', () => {
+  it('reports healthy when the database responds', async () => {
+    const response = await new Client(server.url).get('/api/health');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data, { ok: true });
+  });
+});
+
+describe('proxy origin checks', () => {
+  it('uses the forwarded host from the nearest proxy', () => {
+    const config = loadConfig({ trustProxy: true, allowedOrigins: [] });
+    assert.equal(
+      isAllowedOrigin(
+        {
+          origin: 'https://attacker.example',
+          host: 'internal',
+          'x-forwarded-host': 'attacker.example, docs.example',
+        },
+        config,
+      ),
+      false,
+    );
+  });
+
+  it('does not let clients bypass address limits by spoofing forwarded IPs', async () => {
+    const backend = await startTestServer(undefined, { trustProxy: true });
+    const proxy = createServer((incoming, outgoing) => {
+      const forwarded = incoming.headers['x-forwarded-for'];
+      const supplied = Array.isArray(forwarded) ? forwarded.join(', ') : forwarded;
+      const headers = {
+        ...incoming.headers,
+        host: `127.0.0.1:${backend.port}`,
+        'x-forwarded-for': `${supplied ? `${supplied}, ` : ''}${incoming.socket.remoteAddress}`,
+      };
+      const upstream = proxyRequest(
+        {
+          hostname: '127.0.0.1',
+          port: backend.port,
+          path: incoming.url,
+          method: incoming.method,
+          headers,
+        },
+        (response) => {
+          outgoing.writeHead(response.statusCode ?? 500, response.headers);
+          response.pipe(outgoing);
+        },
+      );
+      incoming.pipe(upstream);
+    });
+
+    try {
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+      const { port } = proxy.address() as AddressInfo;
+      const client = new Client(`http://127.0.0.1:${port}`);
+      let response: Awaited<ReturnType<Client['post']>> | undefined;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        response = await client.request(
+          'POST',
+          '/api/auth/login',
+          { username: `rotating-user-${attempt}`, password: 'wrong password' },
+          { 'x-forwarded-for': `192.0.2.${attempt + 1}` },
+        );
+        if (response.status === 429) break;
+        assert.equal(response.status, 401);
+      }
+      assert.equal(response?.status, 429);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await backend.stop();
+    }
+  });
 });
 
 const createFile = async (client: Client, body: Record<string, unknown>) => {

@@ -82,6 +82,8 @@ export interface Collab {
 }
 
 export function createCollab(db: DB, config: Config): Collab {
+  const hasActiveSession = (sessionHash: string): boolean =>
+    !!db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?').get(sessionHash, Date.now());
   /** Connections whose current message broke the comment rules (they are read-only until it has been handled). */
   const refused = new WeakSet<Connection>();
   /**
@@ -96,6 +98,7 @@ export function createCollab(db: DB, config: Config): Collab {
     maxDebounce: 8000,
 
     async onAuthenticate({ documentName, context, connectionConfig }) {
+      if (!hasActiveSession(context.sessionHash)) throw denied('unauthorized');
       const parsed = parseDocName(documentName);
       const file = parsed && getFile(db, parsed.fileId);
       const access = parsed && file && context.user ? documentAccess(db, context.user.id, file, parsed.kind) : null;
@@ -189,6 +192,10 @@ export function createCollab(db: DB, config: Config): Collab {
     sockets.add(ws);
     sessionSockets.set(sessionHash, sockets);
     const heartbeat = setInterval(() => {
+      if (!hasActiveSession(sessionHash)) {
+        ws.terminate();
+        return;
+      }
       if (ws.readyState === ws.OPEN) ws.ping();
     }, HEARTBEAT_MS);
     ws.on('message', (data: RawData) => connection.handleMessage(toUint8Array(data)));

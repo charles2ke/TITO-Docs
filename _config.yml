@@ -24,6 +24,8 @@ exclude:
   - Dockerfile
   - LICENSE
   - SECURITY.md
+  - CONTRIBUTING.md
+  - CHANGELOG.md
   - package.json
   - package-lock.json
   - playwright.config.ts

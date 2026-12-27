@@ -129,7 +129,7 @@ export function isAllowedOrigin(headers: IncomingHttpHeaders, config: Config): b
     return false;
   }
   const forwardedHost = config.trustProxy ? headers['x-forwarded-host'] : undefined;
-  const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost)?.split(',')[0].trim() ?? headers.host;
+  const host = (Array.isArray(forwardedHost) ? forwardedHost.at(-1) : forwardedHost)?.split(',').at(-1)?.trim() ?? headers.host;
   return !!host && originHost === host;
 }
 
@@ -218,6 +218,15 @@ export const errorHandler = (error: unknown, _req: Request, res: Response, _next
     res.status(status).json({ error: (error as Error).message || 'Bad request.' });
     return;
   }
-  console.error(error);
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event: 'http.unhandled_error',
+      error:
+        error instanceof Error
+          ? { name: error.name, message: error.message, stack: error.stack }
+          : { message: String(error) },
+    }),
+  );
   res.status(500).json({ error: 'Something went wrong.' });
 };

@@ -86,7 +86,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
 const isEntryPoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntryPoint) {
   const running = await startServer();
-  console.log(`TitoDocs is running at ${running.url}`);
+  console.log(JSON.stringify({ level: 'info', event: 'server.listening', url: running.url }));
   const shutdown = async () => {
     await running.close();
     process.exit(0);
