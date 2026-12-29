@@ -1,10 +1,10 @@
 import express, { Router } from 'express';
 import { mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import type { DB } from '../db.ts';
-import { HttpError, RateLimiter, authenticate, badRequest, currentUser, notFound, requireAuth } from '../http.ts';
+import { HttpError, RateLimiter, authenticate, badRequest, currentUser, notFound, requireAuth, userFromCookieHeader } from '../http.ts';
 import { searchUsers } from '../models.ts';
 import { newId } from '../security.ts';
 
@@ -56,14 +56,35 @@ export function uploadRoutes(db: DB, config: Config): { api: Router; files: Rout
       if (!mime) throw new HttpError(415, 'Only PNG, JPEG, GIF and WebP images can be uploaded.');
       const id = newId();
       const name = `${id}.${EXTENSIONS[mime]}`;
-      await writeFile(join(directory, name), body);
-      db.prepare('INSERT INTO uploads (id, owner_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)').run(
-        id,
-        user.id,
-        mime,
-        body.length,
-        Date.now(),
-      );
+      const path = join(directory, name);
+      const file = await fs.open(path, 'wx');
+      try {
+        await file.writeFile(body);
+        await file.close();
+        // Keep revalidation and the synchronous insert together, with no intervening await.
+        if (userFromCookieHeader(db, req.headers.cookie)?.id !== user.id) {
+          throw new HttpError(401, 'Please sign in.');
+        }
+        db.prepare('INSERT INTO uploads (id, owner_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)').run(
+          id,
+          user.id,
+          mime,
+          body.length,
+          Date.now(),
+        );
+      } catch (error) {
+        try {
+          await file.close();
+        } catch (closeError) {
+          console.error('Failed to close rejected upload.', closeError);
+        }
+        try {
+          await fs.unlink(path);
+        } catch (cleanupError) {
+          console.error('Failed to remove rejected upload.', cleanupError);
+        }
+        throw error;
+      }
       res.status(201).json({ url: `/uploads/${name}` });
     },
   );
@@ -72,6 +93,11 @@ export function uploadRoutes(db: DB, config: Config): { api: Router; files: Rout
   files.get('/:name', requireAuth, (req, res, next) => {
     const name = String(req.params.name);
     if (!UPLOAD_NAME.test(name)) return next(notFound());
+    const [id, extension] = name.split('.');
+    const upload = db.prepare('SELECT mime FROM uploads WHERE id = ?').get(id) as { mime: string } | undefined;
+    if (!upload || EXTENSIONS[upload.mime] !== extension) {
+      return next(notFound());
+    }
     res.sendFile(join(directory, name), {
       maxAge: '365d',
       immutable: true,

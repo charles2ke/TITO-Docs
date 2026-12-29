@@ -413,7 +413,8 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
   }
   // Content that was there until this transaction.
   const wasLive: IsLive = (item) => !item.deleted || Y.isDeleted(transaction.deleteSet, item.id);
-  const seen = new Map<number, number>();
+  const seenBySource = new Map<string, Move['seen'] | Map<number, number>>();
+  const seenClients = new Set<number>();
   const thisUpdate = new Set(keys);
   const isLive = (id: Id) => itemAt(doc, id)?.deleted === false;
   const movedBefore = (id: Id) => [...mover.copies(id, undefined, thisUpdate)].some((copy) => isLive(copy.id));
@@ -431,13 +432,32 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
       continue;
     }
     const seenEntries = Object.entries(move.seen);
-    const extraSeen = seenEntries.reduce((count, [client]) => count + (seen.has(+client) ? 0 : 1), 0);
-    if (seen.size + extraSeen > MAX_SEEN_CLIENTS) {
+    const extraSeen = seenEntries.reduce((count, [client]) => count + (seenClients.has(+client) ? 0 : 1), 0);
+    if (seenClients.size + extraSeen > MAX_SEEN_CLIENTS) {
       mover.discard(key);
       continue;
     }
     units = nextUnits;
-    for (const [client, clock] of seenEntries) seen.set(+client, Math.max(clock, seen.get(+client) ?? 0));
+    for (const [client] of seenEntries) seenClients.add(+client);
+    for (const [oldClient, oldClock] of move.runs) {
+      const sourceKey = `${oldClient}:${oldClock}`;
+      const previousSeen = seenBySource.get(sourceKey);
+      if (!previousSeen) {
+        seenBySource.set(sourceKey, move.seen);
+      } else {
+        const previousEntries =
+          previousSeen instanceof Map
+            ? previousSeen
+            : new Map(Object.entries(previousSeen).map(([client, clock]) => [+client, clock]));
+        const mergedSeen = new Map<number, number>();
+        for (const [client, previousClock] of previousEntries) {
+          const currentClock = move.seen[`${client}`] ?? 0;
+          const clock = Math.min(previousClock, currentClock);
+          if (clock > 0) mergedSeen.set(client, clock);
+        }
+        seenBySource.set(sourceKey, mergedSeen);
+      }
+    }
     const runs = move.runs.map((run) => [...run] as Run);
     mover.changed.set(key, { at: move.at, runs: move.runs.map((run) => [...run] as Run) });
     // What undo restores was deleted before, by definition.
@@ -470,11 +490,16 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
    * How much of an item the person moving the block had seen. The rest was added by others before this transaction. Yjs
    * joins what someone types in a row into one item, so this can be part of it.
    */
-  const seenLength = ({ id: { client, clock }, length }: Y.Item) =>
-    clock >= (transaction.beforeState.get(client) ?? 0) ? length : Math.min(length, Math.max(0, (seen.get(client) ?? 0) - clock));
+  const seenLength = (item: Y.Item, seen: NonNullable<Move['seen']> | Map<number, number>) => {
+    const clock =
+      seen instanceof Map ? seen.get(item.id.client) ?? 0 : seen[`${item.id.client}`] ?? 0;
+    return item.id.clock >= (transaction.beforeState.get(item.id.client) ?? 0)
+      ? item.length
+      : Math.min(item.length, Math.max(0, clock - item.id.clock));
+  };
 
   const budget = new WorkBudget();
-  const visit = (type: AnyType): boolean => {
+  const visit = (type: AnyType, seen: NonNullable<Move['seen']> | Map<number, number>): boolean => {
     let left: Id | null = null;
     const attributes: Record<string, unknown> = {};
     for (const item of itemsOf(type)) {
@@ -487,7 +512,7 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
       if (!item.countable) continue;
       const last = { client: item.id.client, clock: item.id.clock + item.length - 1 };
       const child = typeOf(item);
-      const skip = seenLength(item);
+      const skip = seenLength(item, seen);
       if (skip < item.length && !mover.find(last)) {
         const start = item.id.clock + skip;
         if (!budget.take(item.length - skip)) return false;
@@ -515,7 +540,8 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
           if (added.length) mover.addRuns((anchor ?? parentNow)!.key, added);
         }
       } else if (child) {
-        if (!visit(child)) return false;
+        const childSeen = seenBySource.get(`${item.id.client}:${item.id.clock}`) ?? seen;
+        if (!visit(child, childSeen)) return false;
       }
       left = last;
     }
@@ -529,7 +555,8 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
   });
   for (const type of removed) {
     if (!budget.take()) break;
-    if (mover.find(type._item!.id) && !visit(type)) break;
+    const seen = seenBySource.get(`${type._item!.id.client}:${type._item!.id.clock}`);
+    if (seen && mover.find(type._item!.id) && !visit(type, seen)) break;
   }
 
   // Two people moved the same block. The first move wins, unless that would lose something only the second copy has.

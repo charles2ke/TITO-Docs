@@ -97,6 +97,65 @@ function sameContent(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function copyValue<T>(value: T): T {
+  return value instanceof Y.AbstractType ? value.clone() as T : value;
+}
+
+// Only reconcile containers with the same CRDT identity, never a user-provided row id.
+// Changed text/unsupported types still use the existing clone-and-replace behavior.
+function restoreShared(target: unknown, source: unknown): boolean {
+  if (!(target instanceof Y.AbstractType) || !(source instanceof Y.AbstractType)
+    || target.constructor !== source.constructor) return false;
+  const left = target._item?.id;
+  const right = source._item?.id;
+  if (!left || !right || left.client !== right.client || left.clock !== right.clock) return false;
+  if (target.constructor === Y.Map) {
+    const current = target as Y.Map<unknown>;
+    const desired = source as Y.Map<unknown>;
+    for (const key of current.keys()) {
+      if (!desired.has(key)) current.delete(key);
+    }
+    for (const [key, value] of desired) {
+      const previous = current.get(key);
+      if (!current.has(key) || (!restoreShared(previous, value) && !sameContent(previous, value))) {
+        current.set(key, copyValue(value));
+      }
+    }
+    return true;
+  }
+  if (target.constructor === Y.Array) {
+    if (!sameContent(target, source)) {
+      retainUnchanged(target as Y.Array<unknown>, source as Y.Array<unknown>, copyValue);
+    }
+    return true;
+  }
+  if (target.constructor === Y.XmlElement) {
+    // XML attributes can contain native Yjs values, not just the default string type.
+    const current = target as Y.XmlElement<Record<string, any>>;
+    const desired = source as Y.XmlElement<Record<string, any>>;
+    if (current.nodeName !== desired.nodeName) return false;
+    const attributes = desired.getAttributes();
+    for (const key of Object.keys(current.getAttributes())) {
+      if (!Object.hasOwn(attributes, key)) current.removeAttribute(key);
+    }
+    for (const [key, value] of Object.entries(attributes)) {
+      const previous = current.getAttribute(key);
+      if (!current.hasAttribute(key) || (!restoreShared(previous, value) && !sameContent(previous, value))) {
+        current.setAttribute(key, copyValue(value));
+      }
+    }
+    retainUnchanged<Y.XmlElement | Y.XmlText | Y.XmlHook>(current, desired, copyValue);
+    return true;
+  }
+  if (target.constructor === Y.XmlFragment) {
+    retainUnchanged<Y.XmlElement | Y.XmlText | Y.XmlHook>(
+      target as Y.XmlFragment, source as Y.XmlFragment, copyValue,
+    );
+    return true;
+  }
+  return false;
+}
+
 function retainUnchanged<T>(
   target: Y.Array<T> | Y.XmlFragment,
   source: Y.Array<T> | Y.XmlFragment,
@@ -121,7 +180,8 @@ function retainUnchanged<T>(
     if (!(value instanceof Y.AbstractType)) return;
     const id = idOf(value);
     const existing = id ? positions.get(id) : undefined;
-    if (existing !== undefined && existing > last && sameContent(current[existing], value)) {
+    if (existing !== undefined && existing > last
+      && (restoreShared(current[existing], value) || sameContent(current[existing], value))) {
       matches.push([existing, index]);
       last = existing;
     }
@@ -154,7 +214,7 @@ export function restoreComponent(live: Y.Doc, state: Uint8Array): void {
   for (const field of [FIELDS_FIELD, ITEMS_FIELD]) replaceArray(live, saved, field);
   const target = live.getXmlFragment(RICH_FIELD);
   const source = saved.getXmlFragment(RICH_FIELD);
-  if (target.toString() !== source.toString()) {
+  if (!sameContent(target, source)) {
     retainUnchanged<Y.XmlElement | Y.XmlText | Y.XmlHook>(target, source, (node) => node.clone());
   }
   saved.destroy();
