@@ -52,11 +52,11 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
   app.use('/api', originGuard(config));
   app.use('/api/uploads', uploads.api);
   app.use('/api', express.json({ limit: '1mb' }));
+  app.use('/api', authenticate(db));
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
   app.use('/api/auth', authRoutes(db, config, collab));
-  app.use('/api/admin', authenticate(db));
   app.use('/api/admin', adminRoutes(db, collab));
   app.use('/api/files', fileRoutes(db, collab));
   app.use('/api/users', userRoutes(db));

@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import type { DB } from '../db.ts';
-import { HttpError, badRequest, currentUser, notFound, requireAuth } from '../http.ts';
+import { HttpError, authenticate, badRequest, currentUser, notFound, requireAuth } from '../http.ts';
 import { searchUsers } from '../models.ts';
 import { newId } from '../security.ts';
 
@@ -34,24 +34,31 @@ export function uploadRoutes(db: DB, config: Config): { api: Router; files: Rout
   mkdirSync(directory, { recursive: true });
 
   const api = Router();
-  api.post('/', requireAuth, express.raw({ type: () => true, limit: config.maxUploadBytes }), async (req, res) => {
-    const user = currentUser(req);
-    const body = req.body as unknown;
-    if (!Buffer.isBuffer(body) || body.length === 0) throw badRequest('The upload is empty.');
-    const mime = sniffImage(body);
-    if (!mime) throw new HttpError(415, 'Only PNG, JPEG, GIF and WebP images can be uploaded.');
-    const id = newId();
-    const name = `${id}.${EXTENSIONS[mime]}`;
-    await writeFile(join(directory, name), body);
-    db.prepare('INSERT INTO uploads (id, owner_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)').run(
-      id,
-      user.id,
-      mime,
-      body.length,
-      Date.now(),
-    );
-    res.status(201).json({ url: `/uploads/${name}` });
-  });
+  api.post(
+    '/',
+    requireAuth,
+    express.raw({ type: () => true, limit: config.maxUploadBytes }),
+    authenticate(db),
+    requireAuth,
+    async (req, res) => {
+      const user = currentUser(req);
+      const body = req.body as unknown;
+      if (!Buffer.isBuffer(body) || body.length === 0) throw badRequest('The upload is empty.');
+      const mime = sniffImage(body);
+      if (!mime) throw new HttpError(415, 'Only PNG, JPEG, GIF and WebP images can be uploaded.');
+      const id = newId();
+      const name = `${id}.${EXTENSIONS[mime]}`;
+      await writeFile(join(directory, name), body);
+      db.prepare('INSERT INTO uploads (id, owner_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        id,
+        user.id,
+        mime,
+        body.length,
+        Date.now(),
+      );
+      res.status(201).json({ url: `/uploads/${name}` });
+    },
+  );
 
   const files = Router();
   files.get('/:name', requireAuth, (req, res, next) => {

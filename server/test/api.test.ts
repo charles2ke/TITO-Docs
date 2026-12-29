@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { RateLimiter } from '../http.ts';
@@ -76,6 +77,74 @@ describe('auth', () => {
       (await otherDevice.post('/api/auth/login', { username: 'erin', password: 'even better horse' })).status,
       200,
     );
+  });
+
+  it('rechecks sessions after a delayed JSON body before creating files', { timeout: 5000 }, async () => {
+    const db = server.db;
+    const originalPrepare = db.prepare.bind(db);
+    let observeSessionRead: (() => void) | undefined;
+    db.prepare = ((...args: Parameters<typeof db.prepare>) => {
+      const statement = originalPrepare(...args);
+      if (args[0] !== 'SELECT user_id, expires_at FROM sessions WHERE token_hash = ?') return statement;
+      const originalGet = statement.get.bind(statement);
+      statement.get = ((...params: Parameters<typeof statement.get>) => {
+        const row = originalGet(...params);
+        const observed = observeSessionRead;
+        observeSessionRead = undefined;
+        observed?.();
+        return row;
+      }) as typeof statement.get;
+      return statement;
+    }) as typeof db.prepare;
+
+    try {
+      for (const invalidation of ['revoke', 'disable', 'none'] as const) {
+        const client = await Client.register(server.url, `delayed-file-${invalidation}`);
+        const userId = (await client.get('/api/auth/me')).data.user.id as string;
+        const session = db.prepare('SELECT token_hash FROM sessions WHERE user_id = ?').get(userId) as {
+          token_hash: string;
+        };
+        const initialAuth = new Promise<void>((resolve) => {
+          observeSessionRead = resolve;
+        });
+        const body = JSON.stringify({ type: 'doc', title: `Delayed ${invalidation}` });
+        const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const request = httpRequest(`${server.url}/api/files`, {
+            method: 'POST',
+            headers: {
+              cookie: client.cookie,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
+          }, (incoming) => {
+            let responseBody = '';
+            incoming.setEncoding('utf8');
+            incoming.on('data', (chunk: string) => { responseBody += chunk; });
+            incoming.on('end', () => resolve({ status: incoming.statusCode ?? 0, body: responseBody }));
+          });
+          request.on('error', reject);
+          request.write(body.slice(0, 1));
+          void initialAuth.then(() => {
+            if (invalidation === 'revoke') {
+              db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.token_hash);
+            } else if (invalidation === 'disable') {
+              db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(Date.now(), userId);
+            }
+            request.end(body.slice(1));
+          });
+        });
+
+        const result = await response;
+        assert.equal(result.status, invalidation === 'none' ? 201 : 401, result.body);
+        const fileCount = (db.prepare('SELECT COUNT(*) AS count FROM files WHERE owner_id = ?').get(userId) as {
+          count: number;
+        }).count;
+        assert.equal(fileCount, invalidation === 'none' ? 1 : 0);
+      }
+    } finally {
+      observeSessionRead = undefined;
+      db.prepare = originalPrepare;
+    }
   });
 
   it('limits current-password attempts by account and address, independently by endpoint', async () => {
