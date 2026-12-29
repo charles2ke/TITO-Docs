@@ -3,7 +3,7 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import * as Y from 'yjs';
 import type { ComponentType, VersionComponent } from '@shared/types';
 import { api } from '../api';
-import { acquireRoom, whenSynced } from '../collab';
+import { acquireRoom, whenLoaded } from '../collab';
 import { richContent } from '../editor/commands';
 import { componentInfo } from './componentTypes';
 import { componentLink } from './LoopComponentNode';
@@ -137,7 +137,7 @@ async function loadComponent(id: string): Promise<JSONContent[]> {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('The component did not load.')), LOAD_TIMEOUT_MS);
     });
-    await Promise.race([whenSynced(room), timeout]);
+    await Promise.race([whenLoaded(room), timeout]);
     return componentContent(file.componentType ?? 'rich', file.title, room.doc);
   } finally {
     clearTimeout(timer);

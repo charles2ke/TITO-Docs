@@ -19,6 +19,7 @@ import {
   type FileRow,
 } from './models.ts';
 import { extractText } from './text.ts';
+import { carryOverMoves, readLateChanges, type LateChanges } from '../shared/moves.ts';
 import { canComment, canEdit, commentsDocName, type PublicUser, type StatelessMessage } from '../shared/types.ts';
 
 export interface CollabContext {
@@ -91,6 +92,8 @@ export function createCollab(db: DB, config: Config): Collab {
    * when it creates the connection, and checked again once it has connected.
    */
   const pending = new Set<PendingConnection>();
+  /** New content in the message a connection is sending, which may belong to a block that has been moved. */
+  const lateChanges = new WeakMap<Connection, LateChanges>();
   const getState = (name: string): Uint8Array | null => {
     const live = hocuspocus.documents.get(name);
     return live ? Y.encodeStateAsUpdate(live) : (getStoredState(db, name) ?? null);
@@ -138,7 +141,12 @@ export function createCollab(db: DB, config: Config): Collab {
     // Comment rules are checked here too, so that a modified client cannot break them. A change that breaks them is
     // refused like a change from someone who may only read: it is not applied, and the client is told so.
     async beforeSync({ documentName, document, connection, context, type, payload }) {
-      if (type === SYNC_STEP_1 || connection.readOnly || parseDocName(documentName)?.kind !== 'comments') return;
+      if (type === SYNC_STEP_1 || connection.readOnly) return;
+      if (parseDocName(documentName)?.kind === 'content') {
+        const late = readLateChanges(document, payload);
+        if (late) lateChanges.set(connection, late);
+        return;
+      }
       const file = getFile(db, parseDocName(documentName)!.fileId);
       const moderator = !!file && canEdit(getRole(db, context.user.id, file));
       if (!commentsUpdateAllowed(document, payload, context.user.id, moderator)) {
@@ -160,6 +168,17 @@ export function createCollab(db: DB, config: Config): Collab {
       const parsed = parseDocName(documentName);
       if (!parsed || !getFile(db, parsed.fileId)) throw denied('not-found');
       return getStoredState(db, documentName);
+    },
+
+    async afterLoadDocument({ documentName, document }) {
+      if (parseDocName(documentName)?.kind !== 'content') return;
+      document.on('afterTransaction', (tr: Y.Transaction) => {
+        const connection = (tr.origin as { connection?: Connection } | null)?.connection;
+        if (!connection) return;
+        const late = lateChanges.get(connection) ?? null;
+        lateChanges.delete(connection);
+        carryOverMoves(tr, late);
+      });
     },
 
     async onStoreDocument({ documentName, document, lastContext }) {

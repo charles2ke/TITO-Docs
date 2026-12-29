@@ -23,6 +23,7 @@ import { RICH_FIELD } from '@shared/types';
 import { api } from '../api';
 import type { AwarenessUser, Room } from '../collab';
 import { pickFile } from '../lib/util';
+import { BlockMove } from './block-move';
 import { Comments, type ThreadsMap } from './comments';
 import { FindReplace } from './find-replace';
 import { PageBreak } from './page-break';
@@ -193,6 +194,7 @@ export function buildExtensions(setup: EditorSetup): AnyExtension[] {
   return [
     ...contentExtensions(setup.extra),
     ImageUploadAnchors,
+    BlockMove,
     CharacterCount,
     Placeholder.configure({ placeholder: setup.placeholder, includeChildren: false }),
     Selection,

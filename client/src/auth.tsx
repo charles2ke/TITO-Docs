@@ -2,7 +2,10 @@ import { createContext, use, useCallback, useEffect, useMemo, useState, type Rea
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { CurrentUser } from '@shared/types';
 import { api } from './api';
-import { setCollabUser } from './collab';
+import { REFUSED_NOTICE, setCollabUser, syncPendingRooms } from './collab';
+import { ConfirmDialog } from './components/Dialog';
+import { useToast } from './components/Toast';
+import { forgetAccount, pendingRooms, registerServiceWorker, rememberResponse } from './lib/offline';
 
 interface AuthState {
   user: CurrentUser | null;
@@ -15,9 +18,12 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<CurrentUser | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const toast = useToast();
 
   const setUser = useCallback((next: CurrentUser | null) => {
     setCollabUser(next);
+    rememberResponse('/auth/me', { user: next });
     setUserState(next);
   }, []);
 
@@ -25,15 +31,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api
       .me()
       .then(({ user: me }) => setUser(me))
-      .catch(() => setUser(null))
+      // Nobody is signed in as far as this page knows; what was remembered stays as it is.
+      .catch(() => undefined)
       .finally(() => setLoaded(true));
   }, [setUser]);
 
-  const logout = useCallback(async () => {
-    await api.logout().catch(() => undefined);
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    registerServiceWorker();
+    const sync = () => void syncPendingRooms();
+    sync();
+    window.addEventListener('online', sync);
+    return () => window.removeEventListener('online', sync);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!sessionStorage.getItem(REFUSED_NOTICE)) return;
+    sessionStorage.removeItem(REFUSED_NOTICE);
+    toast.show("Some of your changes weren't saved, because your access to the file has changed. This is the current version.", {
+      kind: 'error',
+      duration: 15_000,
+    });
+  }, [toast]);
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch (error) {
+      // Signing out has to end the session on the server as well.
+      toast.error(error);
+      return;
+    }
+    await forgetAccount();
     // A full reload drops every open collaboration connection, which were authenticated as this user.
     window.location.assign('/login');
-  }, []);
+  }, [toast]);
+
+  const logout = useCallback(async () => {
+    if ((await pendingRooms()).length) setConfirmLogout(true);
+    else await signOut();
+  }, [signOut]);
 
   const value = useMemo(() => ({ user, setUser, logout }), [user, setUser, logout]);
   if (!loaded) {
@@ -43,7 +81,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <AuthContext value={value}>{children}</AuthContext>;
+  return (
+    <AuthContext value={value}>
+      {children}
+      {confirmLogout && (
+        <ConfirmDialog
+          title="Sign out and lose changes?"
+          message="Some changes on this device haven't reached the server yet. Signing out deletes them."
+          confirmLabel="Sign out"
+          danger
+          onConfirm={signOut}
+          onClose={() => setConfirmLogout(false)}
+        />
+      )}
+    </AuthContext>
+  );
 }
 
 export function useAuth(): AuthState {

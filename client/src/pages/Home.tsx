@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type DragEvent, type ReactNode } from
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   Clock,
+  CloudOff,
   Code2,
   Copy,
   ExternalLink,
@@ -63,6 +64,8 @@ export function Home() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const [offline, setOffline] = useState(!navigator.onLine);
+
   const load = useCallback(async () => {
     try {
       const result = query ? await api.search(query, typeFilter || undefined) : await api.listFiles(view, typeFilter || undefined);
@@ -76,6 +79,19 @@ export function Home() {
   useEffect(() => {
     setFiles(null);
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const update = () => {
+      setOffline(!navigator.onLine);
+      if (navigator.onLine) void load();
+    };
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
   }, [load]);
 
   useEffect(() => {
@@ -301,6 +317,12 @@ export function Home() {
           }}
           onDrop={onDrop}
         >
+          {offline && (
+            <div className="banner banner-info" role="status">
+              <CloudOff size={16} />
+              <span>You're offline. Files you've opened on this device can still be edited; changes sync when you reconnect.</span>
+            </div>
+          )}
           {view === 'recent' && !query && (
             <section className="templates" aria-labelledby="templates-title">
               <h2 id="templates-title">Start something new</h2>

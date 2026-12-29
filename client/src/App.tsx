@@ -31,6 +31,8 @@ function Preload() {
     const timer = setTimeout(() => {
       void import('./docs/DocPage');
       void import('./code/CodePage');
+      void import('./loop/WorkspacePage');
+      void import('./loop/ComponentPage');
     }, 1500);
     return () => clearTimeout(timer);
   }, []);

@@ -11,7 +11,7 @@ import * as Y from 'yjs';
 import { Ban, Eye } from 'lucide-react';
 import { canEdit, CODE_FIELD, META_FIELD, type FileMeta } from '@shared/types';
 import { api, errorMessage } from '../api';
-import { usePresence, useRoom, useRoomStatus, whenSynced, type Room } from '../collab';
+import { usePresence, useRoom, useRoomStatus, whenLoaded, type Room } from '../collab';
 import { AppHeader } from '../components/AppHeader';
 import { ConfirmDialog, PromptDialog } from '../components/Dialog';
 import { MenuBar } from '../components/Menu';
@@ -209,7 +209,7 @@ function CodeEditor({ state, file, tabs, onCloseTab, room }: CodeRoomProps & { r
   // Wait for the server's copy before editing; an opened file's content is added then.
   useEffect(() => {
     let cancelled = false;
-    void whenSynced(room).then(() => {
+    void whenLoaded(room).then(() => {
       if (cancelled) return;
       if (canEdit(file.role) && !file.trashedAt) {
         const initial = takeInitialContent(file.id);
@@ -354,11 +354,11 @@ function CodeEditor({ state, file, tabs, onCloseTab, room }: CodeRoomProps & { r
   }, [file.title]);
 
   useEffect(() => {
-    if (!status.unsynced) return;
+    if (!status.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [status.unsynced]);
+  }, [status.atRisk]);
 
   const focusedOnce = useRef(false);
   useEffect(() => {

@@ -71,6 +71,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 
 ### Everywhere
 
+- Offline editing: files you've opened stay available without a connection, and your changes are merged with everyone else's when you're back online. Starting the app offline needs HTTPS (or localhost), because browsers only allow it there.
 ![The home page, with templates and recent files. One file is starred, and one was shared by another person.](docs/screenshots/home.png)
 
 - **Real-time collaboration:** live cursors with names, and the avatars of everyone in the file.
@@ -248,12 +249,17 @@ On every pull request, CI:
 
 **Workspaces**
 - Downloads show a link in place of a component that can't be opened, for example because the reader has no access to it. Versions saved before components were included in version history show links too, and restoring one leaves the components as they are.
-- Dragging a block re-creates it, so text someone else types into that block at the same moment is lost.
+- Text that someone types into a block while you drag it moves along with it. Some rarer cases don't work out: undoing the drag removes what others have typed in the block since, formatting that others applied at the same moment can be lost, and text they deleted can come back. When two people drag the same block at once, you may end up with two copies. Moving blocks by cutting and pasting still re-creates them.
 
 **AI assistant**
 - The server tests and end-to-end tests use stand-ins for the providers' APIs. The assistant hasn't been tried with real OpenAI, Anthropic, Gemini or Microsoft 365 Copilot accounts, and the default model names may need changing as providers retire models.
 - The Microsoft 365 Copilot Chat API is in beta and may change. The users in `M365_ALLOWED_USER_IDS` share the one configured Microsoft 365 account.
 - Replies arrive all at once, not word by word, and the assistant doesn't see comments, components or images.
+
+**Offline editing**
+- Only files you've opened before on that device are available offline. Creating, renaming, sharing and searching files, uploading images and the AI assistant need a connection.
+- Edits you made offline are discarded if your access was lowered in the meantime. The app tells you when that happens.
+- Offline copies are stored unencrypted in the browser until you sign out, and browsers may clear them when space runs out.
 
 **Collaboration**
 - An edit made at the very moment someone's access is lowered is not saved.

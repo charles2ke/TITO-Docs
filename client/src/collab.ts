@@ -1,13 +1,14 @@
-import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from '@hocuspocus/provider';
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType, WebSocketStatus } from '@hocuspocus/provider';
 import { useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import type { PublicUser, StatelessMessage } from '@shared/types';
+import { pendingRooms, setOfflineUser, storeRoom, type StoredRoom } from './lib/offline';
 
 /** One collaboration document (`<fileId>` or `<fileId>:comments`) shared by every view that uses it. */
 export interface Room {
   name: string;
   doc: Y.Doc;
-  provider: HocuspocusProvider;
+  provider: RoomProvider;
 }
 
 export interface AwarenessUser {
@@ -24,6 +25,41 @@ interface Entry extends Room {
   dropped?: boolean;
 }
 
+/**
+ * Sends the changes made while offline before asking for everyone else's. The other way round, Yjs would drop what was
+ * typed into a block that someone deleted or moved meanwhile before the server had a chance to see it.
+ */
+class RoomProvider extends HocuspocusProvider {
+  stored: StoredRoom | null = null;
+  /** There are changes the server has not confirmed. */
+  pending = false;
+
+  override startSync(): void {
+    const { pending } = this;
+    if (pending) this.documentUpdateHandler(Y.encodeStateAsUpdate(this.document), null);
+    super.startSync();
+    // `startSync` resets the count of unconfirmed messages, which has to include the update above.
+    if (pending) this.incrementUnsyncedChanges();
+  }
+
+  // Without a connection there is no need to queue messages: `startSync` sends everything.
+  override send(...args: Parameters<HocuspocusProvider['send']>): void {
+    if (this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN) super.send(...args);
+  }
+
+  setStored(stored: StoredRoom | null): void {
+    this.stored = stored;
+    this.pending ||= !!stored?.pending;
+    this.emit('stored');
+  }
+
+  setPending(pending: boolean): void {
+    if (this.pending === pending) return;
+    this.pending = pending;
+    this.stored?.save({ pending });
+  }
+}
+
 let socket: HocuspocusProviderWebsocket | null = null;
 let localUser: AwarenessUser | null = null;
 const rooms = new Map<string, Entry>();
@@ -31,7 +67,11 @@ const rooms = new Map<string, Entry>();
 const getSocket = (): HocuspocusProviderWebsocket =>
   (socket ??= new HocuspocusProviderWebsocket({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`,
+    maxDelay: 10_000,
   }));
+
+// Otherwise it can take half a minute to notice that the connection is gone.
+window.addEventListener('offline', () => socket?.webSocket?.close());
 
 export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
   id: user.id,
@@ -41,6 +81,7 @@ export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
 });
 
 export function setCollabUser(user: PublicUser | null): void {
+  setOfflineUser(user?.id ?? null);
   localUser = user && toAwarenessUser(user);
   for (const room of rooms.values()) room.provider.setAwarenessField('user', localUser);
 }
@@ -67,14 +108,43 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
   let entry = rooms.get(name);
   if (!entry) {
     const doc = new Y.Doc();
-    const provider = new HocuspocusProvider({ websocketProvider: getSocket(), name, document: doc });
+    const provider = new RoomProvider({ websocketProvider: getSocket(), name, document: doc });
     const created: Entry = { name, doc, provider, refs: 0 };
     // A close while the socket stays open means the server dropped just this document (access lost, file deleted).
     provider.on('close', () => {
       if (getSocket().status === WebSocketStatus.Connected) drop(created);
     });
-    provider.on('authenticationFailed', () => drop(created));
-    provider.attach();
+    provider.on('authenticationFailed', () => {
+      drop(created);
+      void provider.stored?.forget();
+    });
+    doc.on('update', (_update: Uint8Array, origin: unknown) => {
+      if (origin !== provider && origin !== provider.stored?.persistence && !loading) provider.setPending(true);
+    });
+    const onConfirmed = () => {
+      if (!provider.isSynced || loading) return;
+      if (!provider.hasUnsyncedChanges) provider.setPending(false);
+      if (!provider.stored?.synced) {
+        provider.stored?.save({ synced: true });
+        if (provider.stored) provider.stored.synced = true;
+      }
+    };
+    provider.on('synced', onConfirmed);
+    provider.on('unsyncedChanges', onConfirmed);
+    provider.on('message', ({ message }: { message: { readVarString(): string; readVarUint(): number } }) => {
+      message.readVarString();
+      if (message.readVarUint() === MessageType.SyncStatus && message.readVarUint() === 0) void onRefused(created);
+    });
+    // The stored copy is loaded first, so that changes made offline are sent as soon as the room connects.
+    let loading = true;
+    void storeRoom(name, doc)
+      .catch(() => null)
+      .then((stored) => {
+        loading = false;
+        if (doc.isDestroyed) return;
+        provider.setStored(stored);
+        provider.attach();
+      });
     if (localUser) provider.setAwarenessField('user', localUser);
     entry = created;
     rooms.set(name, entry);
@@ -125,6 +195,8 @@ export interface RoomStatus {
   status: ConnectionStatus;
   /** Local changes not yet acknowledged by the server. */
   unsynced: boolean;
+  /** Local changes that would be lost by closing the page: the server doesn't have them and they aren't stored here. */
+  atRisk: boolean;
   /** Set when the server refused access to the document. */
   denied: string | null;
 }
@@ -134,6 +206,7 @@ export function useRoomStatus(room: Room | null): RoomStatus {
     synced: !!room?.provider.isSynced,
     status: (room?.provider.configuration.websocketProvider.status as ConnectionStatus | undefined) ?? 'connecting',
     unsynced: !!room?.provider.hasUnsyncedChanges,
+    atRisk: !!room?.provider.hasUnsyncedChanges && !room.provider.stored,
     denied: null,
   });
   const [state, setState] = useState<RoomStatus>(read);
@@ -145,7 +218,7 @@ export function useRoomStatus(room: Room | null): RoomStatus {
     const update = (patch: Partial<RoomStatus>) => setState((previous) => ({ ...previous, ...patch }));
     const onSynced = ({ state: synced }: { state: boolean }) => update({ synced });
     const onStatus = ({ status }: { status: ConnectionStatus }) => update({ status });
-    const onUnsynced = () => update({ unsynced: provider.hasUnsyncedChanges });
+    const onUnsynced = () => update({ unsynced: provider.hasUnsyncedChanges, atRisk: provider.hasUnsyncedChanges && !provider.stored });
     const onDenied = ({ reason }: { reason: string }) => update({ denied: reason || 'forbidden' });
     provider.on('synced', onSynced);
     provider.on('status', onStatus);
@@ -200,6 +273,59 @@ export function usePresence(room: Room | null): AwarenessUser[] {
     return () => awareness.off('change', update);
   }, [room]);
   return people;
+}
+
+/** How long to wait for the server before showing the copy stored in this browser. */
+const SERVER_WAIT_MS = 2000;
+
+/**
+ * Resolves once the room has its content: from the server, or from the copy stored in this browser when the server
+ * can't be reached. A room that was never opened here before always waits for the server.
+ */
+export function whenLoaded(room: Room): Promise<void> {
+  const { provider } = room;
+  const stored = new Promise<void>((resolve) => {
+    const check = () => {
+      if (!provider.stored?.synced) return;
+      provider.off('stored', check);
+      if (navigator.onLine) setTimeout(resolve, SERVER_WAIT_MS);
+      else resolve();
+    };
+    provider.on('stored', check);
+    check();
+  });
+  return Promise.race([whenSynced(room), stored]);
+}
+
+/** Refusals already handled in this page, by room. */
+const refusals = new Set<string>();
+export const REFUSED_NOTICE = 'titodocs-changes-refused';
+
+/** The server didn't accept a change (e.g. access was lowered while offline), so this browser's copy is no longer right. */
+async function onRefused(entry: Entry): Promise<void> {
+  // A room that is refused again right after starting afresh is left alone, rather than reloading forever.
+  const recent = Number(sessionStorage.getItem(`${REFUSED_NOTICE}:${entry.name}`) ?? 0);
+  if (!entry.provider.pending || refusals.has(entry.name) || Date.now() - recent < 60_000) return;
+  refusals.add(entry.name);
+  sessionStorage.setItem(`${REFUSED_NOTICE}:${entry.name}`, String(Date.now()));
+  sessionStorage.setItem(REFUSED_NOTICE, '1');
+  await entry.provider.stored?.forget();
+  window.location.reload();
+}
+
+/** Sends changes that were made offline in files that aren't open now. */
+export async function syncPendingRooms(): Promise<void> {
+  for (const name of await pendingRooms()) {
+    if (rooms.has(name)) continue;
+    const { room, release } = acquireRoom(name);
+    const done = () => {
+      if (room.provider.pending) return;
+      room.provider.off('unsyncedChanges', done);
+      release();
+    };
+    room.provider.on('unsyncedChanges', done);
+    room.provider.on('authenticationFailed', release);
+  }
 }
 
 /** Resolves once the room has loaded its content from the server. */

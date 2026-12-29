@@ -35,7 +35,7 @@ import {
 import { canComment, canEdit, RICH_FIELD, THREADS_FIELD, type ComponentType, type FileMeta } from '@shared/types';
 import { api, errorMessage } from '../api';
 import { useUser } from '../auth';
-import { toAwarenessUser, useRoomStatus, whenSynced, type Room } from '../collab';
+import { toAwarenessUser, useRoomStatus, whenLoaded, type Room } from '../collab';
 import { PromptDialog } from '../components/Dialog';
 import { Dropdown, separator, type MenuEntry } from '../components/Menu';
 import { ShortcutsDialog, type ShortcutGroup } from '../components/ShortcutsDialog';
@@ -273,7 +273,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   // Wait for the server's copy before editing; a new page's starter content is added then.
   useEffect(() => {
     let cancelled = false;
-    void whenSynced(room).then(() => {
+    void whenLoaded(room).then(() => {
       if (cancelled || editor.isDestroyed) return;
       const initial = canEdit(file.role) && !file.trashedAt ? takeInitialContent(file.id) : null;
       if (initial?.kind === 'html' && room.doc.getXmlFragment(RICH_FIELD).length === 0) applyInitialContent(editor, initial.html);
@@ -285,11 +285,11 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   }, [room, editor, file.id, file.role, file.trashedAt]);
 
   useEffect(() => {
-    if (!status.unsynced) return;
+    if (!status.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [status.unsynced]);
+  }, [status.atRisk]);
 
   // Show the comments when the page has some (once: closing the panel keeps it closed).
   const commentsShown = useRef(false);

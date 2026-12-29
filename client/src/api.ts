@@ -16,6 +16,10 @@ import type {
   VersionComponent,
   VersionMeta,
 } from '@shared/types';
+import { forgetFile, recallResponse, rememberResponse } from './lib/offline';
+
+/** The `status` of an error for a request that never reached the server. */
+export const OFFLINE = 0;
 
 export class ApiError extends Error {
   status: number;
@@ -27,12 +31,22 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    const stored = method === 'GET' ? await recallResponse<T>(path) : undefined;
+    if (stored) return stored;
+    throw new ApiError(OFFLINE, "Couldn't reach the server. Check your connection and try again.");
+  }
+  // A proxy that can't reach TitoDocs is as good as no connection.
+  const stored = response.status >= 502 && response.status <= 504 && method === 'GET' ? await recallResponse<T>(path) : undefined;
+  if (stored) return stored;
   if (!response.ok) {
     let message = response.statusText || 'Request failed';
     try {
@@ -40,9 +54,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     } catch {
       // Not JSON (e.g. a proxy error page).
     }
+    const file = response.status === 404 && method === 'GET' && /^\/files\/([^/?]+)$/.exec(path);
+    if (file) void forgetFile(file[1]!);
     throw new ApiError(response.status, message);
   }
-  return (await response.json()) as T;
+  const result = (await response.json()) as T;
+  if (method === 'GET') rememberResponse(path, result);
+  return result;
 }
 
 export interface NewFileInput {
