@@ -21,6 +21,10 @@ export interface AwarenessUser {
 interface Entry extends Room {
   refs: number;
   releaseTimer?: ReturnType<typeof setTimeout>;
+  releaseListeners?: {
+    synced: ({ state }: { state: boolean }) => void;
+    unsynced: () => void;
+  };
   /** The server closed this document, or refused access to it, while the socket stayed open. */
   dropped?: boolean;
 }
@@ -64,11 +68,17 @@ let socket: HocuspocusProviderWebsocket | null = null;
 let localUser: AwarenessUser | null = null;
 const rooms = new Map<string, Entry>();
 
-const getSocket = (): HocuspocusProviderWebsocket =>
-  (socket ??= new HocuspocusProviderWebsocket({
+const getSocket = (): HocuspocusProviderWebsocket => {
+  if (socket) return socket;
+  socket = new HocuspocusProviderWebsocket({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`,
     maxDelay: 10_000,
-  }));
+  });
+  socket.on('status', ({ status }: { status: WebSocketStatus }) => {
+    if (status === WebSocketStatus.Connected) void syncPendingRooms();
+  });
+  return socket;
+};
 
 // Otherwise it can take half a minute to notice that the connection is gone.
 window.addEventListener('offline', () => socket?.webSocket?.close());
@@ -99,6 +109,28 @@ function drop(entry: Entry): void {
   entry.provider.detach();
 }
 
+function clearRelease(entry: Entry): void {
+  clearTimeout(entry.releaseTimer);
+  entry.releaseTimer = undefined;
+  if (!entry.releaseListeners) return;
+  entry.provider.off('synced', entry.releaseListeners.synced);
+  entry.provider.off('unsyncedChanges', entry.releaseListeners.unsynced);
+  entry.releaseListeners = undefined;
+}
+
+function destroyWhenSettled(entry: Entry): void {
+  if (entry.refs > 0) {
+    clearRelease(entry);
+    return;
+  }
+  if (!entry.provider.isSynced || entry.provider.hasUnsyncedChanges) return;
+  clearRelease(entry);
+  if (rooms.get(entry.name) !== entry) return;
+  rooms.delete(entry.name);
+  entry.provider.destroy();
+  entry.doc.destroy();
+}
+
 /**
  * Joins a room, reusing the existing connection when another view already has it open
  * (e.g. the same Loop component embedded twice). Rooms are released after a short delay
@@ -115,8 +147,12 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
       if (getSocket().status === WebSocketStatus.Connected) drop(created);
     });
     provider.on('authenticationFailed', () => {
-      drop(created);
-      void provider.stored?.forget();
+      void onRefused(created)
+        .catch(() => undefined)
+        .finally(() => {
+          drop(created);
+          void provider.stored?.forget().catch(() => undefined);
+        });
     });
     doc.on('update', (_update: Uint8Array, origin: unknown) => {
       if (origin !== provider && origin !== provider.stored?.persistence && !loading) provider.setPending(true);
@@ -154,7 +190,7 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
     entry.provider.attach();
   }
   const current = entry;
-  clearTimeout(current.releaseTimer);
+  clearRelease(current);
   current.refs += 1;
   let released = false;
   return {
@@ -165,10 +201,13 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
       current.refs -= 1;
       if (current.refs > 0) return;
       current.releaseTimer = setTimeout(() => {
-        if (current.refs > 0) return;
-        rooms.delete(name);
-        current.provider.destroy();
-        current.doc.destroy();
+        current.releaseTimer = undefined;
+        const synced = () => destroyWhenSettled(current);
+        const unsynced = () => destroyWhenSettled(current);
+        current.releaseListeners = { synced, unsynced };
+        current.provider.on('synced', synced);
+        current.provider.on('unsyncedChanges', unsynced);
+        destroyWhenSettled(current);
       }, 2000);
     },
   };
@@ -318,13 +357,28 @@ export async function syncPendingRooms(): Promise<void> {
   for (const name of await pendingRooms()) {
     if (rooms.has(name)) continue;
     const { room, release } = acquireRoom(name);
+    const { provider } = room;
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      provider.off('synced', done);
+      provider.off('unsyncedChanges', done);
+      provider.off('authenticationFailed', refused);
+    };
     const done = () => {
-      if (room.provider.pending) return;
-      room.provider.off('unsyncedChanges', done);
+      if (!provider.isSynced || provider.hasUnsyncedChanges) return;
+      cleanup();
       release();
     };
-    room.provider.on('unsyncedChanges', done);
-    room.provider.on('authenticationFailed', release);
+    const refused = () => {
+      cleanup();
+      release();
+    };
+    provider.on('synced', done);
+    provider.on('unsyncedChanges', done);
+    provider.on('authenticationFailed', refused);
+    done();
   }
 }
 

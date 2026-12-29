@@ -10,7 +10,7 @@ let alice: Client;
 let bob: Client;
 
 before(async () => {
-  server = await startTestServer();
+  server = await startTestServer(undefined, { publicUrl: 'https://public.example' });
   alice = await Client.register(server.url, 'alice');
   bob = await Client.register(server.url, 'bob');
 });
@@ -26,6 +26,15 @@ const createFile = async (client: Client, body: Record<string, unknown>) => {
 };
 
 describe('auth', () => {
+  it('publishes the configured URL without requiring email', async () => {
+    const config = await new Client(server.url).get('/api/auth/config');
+    assert.deepEqual(config.data, {
+      allowRegistration: true,
+      emailReset: false,
+      publicUrl: 'https://public.example',
+    });
+  });
+
   it('signs in, out and rejects bad credentials', async () => {
     const carol = await Client.register(server.url, 'carol');
     assert.equal((await carol.get('/api/auth/me')).data.user.username, 'carol');
@@ -65,6 +74,41 @@ describe('auth', () => {
     );
     assert.equal(
       (await otherDevice.post('/api/auth/login', { username: 'erin', password: 'even better horse' })).status,
+      200,
+    );
+  });
+
+  it('limits current-password attempts by account and address, independently by endpoint', async () => {
+    const grace = await Client.register(server.url, 'grace');
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const response = await grace.put('/api/auth/email', {
+        email: 'grace@example.com',
+        password: 'wrong password',
+      });
+      assert.equal(response.status, 401);
+    }
+    assert.equal(
+      (await grace.put('/api/auth/email', { email: 'grace@example.com', password: 'wrong password' })).status,
+      429,
+    );
+    for (let attempt = 0; attempt < 19; attempt++) {
+      assert.equal(
+        (await grace.put('/api/auth/email', { email: 'grace@example.com', password: 'wrong password' })).status,
+        429,
+      );
+    }
+    const heidi = await Client.register(server.url, 'heidi');
+    assert.equal(
+      (await heidi.put('/api/auth/email', { email: 'heidi@example.com', password: 'correct horse battery' })).status,
+      429,
+    );
+    assert.equal(
+      (
+        await grace.post('/api/auth/password', {
+          currentPassword: 'correct horse battery',
+          newPassword: 'a new horse battery',
+        })
+      ).status,
       200,
     );
   });

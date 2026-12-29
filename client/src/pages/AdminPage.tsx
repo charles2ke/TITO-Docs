@@ -7,7 +7,7 @@ import { UserMenu } from '../components/AppHeader';
 import { ConfirmDialog, Dialog } from '../components/Dialog';
 import { useToast } from '../components/Toast';
 import { FullPageSpinner, Logo } from '../components/ui';
-import { absoluteUrl, formatBytes, formatTime } from '../lib/util';
+import { formatBytes, formatTime } from '../lib/util';
 import { NotFound } from './FileGate';
 
 export default function AdminPage() {
@@ -37,8 +37,9 @@ export default function AdminPage() {
   };
   const makeLink = async (user: AdminUser) => {
     try {
-      const { token } = await api.adminResetLink(user.id);
-      setLink({ user, url: absoluteUrl(`/reset-password#${token}`) });
+      const [{ token }, config] = await Promise.all([api.adminResetLink(user.id), api.config().catch(() => null)]);
+      const publicUrl = config?.publicUrl ?? window.location.origin;
+      setLink({ user, url: `${publicUrl.replace(/\/+$/, '')}/reset-password#${token}` });
     } catch (caught) {
       toast.error(caught);
     }

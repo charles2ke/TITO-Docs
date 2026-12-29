@@ -18,6 +18,8 @@ const listUsers = (db: DB): AdminUser[] => {
          (SELECT COUNT(*) FROM files WHERE owner_id = users.id) AS files,
          (SELECT COALESCE(SUM(LENGTH(state)), 0) FROM ydocs JOIN files ON files.id = file_id WHERE owner_id = users.id)
          + (SELECT COALESCE(SUM(LENGTH(state)), 0) FROM versions JOIN files ON files.id = file_id WHERE owner_id = users.id)
+         + (SELECT COALESCE(SUM(LENGTH(vc.state)), 0) FROM version_components vc
+            JOIN versions v ON v.id = vc.version_id JOIN files f ON f.id = v.file_id WHERE f.owner_id = users.id)
          + (SELECT COALESCE(SUM(size), 0) FROM uploads WHERE owner_id = users.id) AS storage
        FROM users ORDER BY username`,
     )

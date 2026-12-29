@@ -59,7 +59,7 @@ test.describe('signed out', () => {
   });
 });
 
-test('an admin resets a password with a link, and disables an account', async ({ browser }) => {
+test('an admin resets a password with a link, and disables an account', async ({ browser, baseURL }) => {
   const signedOut = { storageState: { cookies: [], origins: [] } };
   const username = `pat${Date.now().toString(36)}`;
   const theirs = await (await browser.newContext(signedOut)).newPage();
@@ -81,19 +81,27 @@ test('an admin resets a password with a link, and disables an account', async ({
   const row = admin.getByTestId(`admin-user-${username}`);
   await expect(row).toContainText('Active');
   await snap(admin, 'admin-users');
+  await admin.route('**/api/auth/config', (route) =>
+    route.fulfill({
+      json: { allowRegistration: true, emailReset: false, publicUrl: 'https://docs.example' },
+    }),
+  );
   await row.getByRole('button', { name: 'Reset link' }).click();
   const link = await admin.getByLabel('Link', { exact: true }).inputValue();
+  expect(link).toMatch(/^https:\/\/docs\.example\/reset-password#/);
   await snap(admin, 'admin-reset-link');
   await admin.getByRole('button', { name: 'Close' }).click();
 
   await theirs.goto('/forgot-password');
   await expect(theirs.getByText('Ask its admin for a link')).toBeVisible();
-  await theirs.goto(link);
+  const reset = new URL(link);
+  await theirs.goto(`${baseURL}${reset.pathname}${reset.hash}`);
   await expect(theirs.getByLabel('Username')).toHaveValue(username);
   await theirs.getByLabel(/New password/).fill('a-new-password');
   await snap(theirs, 'auth-reset-password');
   await theirs.getByRole('button', { name: 'Change password' }).click();
-  await expect(theirs.getByRole('heading', { name: 'Password changed' })).toBeVisible();
+  await expect(theirs).toHaveURL(/\/login$/);
+  await expect(theirs.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
   const signIn = async (password: string) => {
     await theirs.goto('/login');

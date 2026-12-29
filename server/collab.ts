@@ -257,8 +257,11 @@ export function createCollab(db: DB, config: Config): Collab {
 
     async restoreComponent(fileId, state, user) {
       const connection = await hocuspocus.openDirectConnection(fileId, { user, sessionHash: '' });
-      await connection.transact((document) => restoreComponent(document, state));
-      await connection.disconnect();
+      try {
+        await connection.transact((document) => restoreComponent(document, state));
+      } finally {
+        await connection.disconnect();
+      }
     },
 
     broadcast(fileId, message) {

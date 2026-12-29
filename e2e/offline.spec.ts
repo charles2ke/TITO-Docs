@@ -6,8 +6,10 @@ import { addMember, createFile, docBlocks, docEditor, expect, snap, test, waitFo
 async function appStored(page: Page): Promise<void> {
   await page.waitForFunction(async () => {
     if (!navigator.serviceWorker.controller) return false;
-    const cache = await caches.open('titodocs-app');
-    const stored = (await cache.keys()).map((request) => request.url);
+    const names = (await caches.keys()).filter((name) => name.startsWith('titodocs-app'));
+    const stored = (
+      await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).map((request) => request.url)))
+    ).flat();
     const loaded = performance.getEntriesByType('resource').map((entry) => entry.name);
     return loaded.filter((url) => url.includes('/assets/')).every((url) => stored.includes(url));
   });
@@ -102,6 +104,55 @@ test('a file that was never opened here says so, and signing out warns about uns
   await expect(page.getByRole('dialog', { name: 'Sign out and lose changes?' })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Sign out' }).click();
   // The session can't be ended without the server, so nothing is deleted.
+  await expect(page.getByText(/Couldn't reach the server/).last()).toBeVisible();
+  await context.setOffline(false);
+});
+
+test('signing out does not recreate a saved room backup while navigating away', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const page = await context.newPage();
+  const username = `offline-signout-${Date.now().toString(36)}`;
+  const registered = await page.request.post('/api/auth/register', {
+    data: { username, password: 'a-long-password', displayName: 'Offline Signout' },
+  });
+  expect(registered.status()).toBe(201);
+  const file = await createFile(page, { type: 'doc', title: 'Signed out cleanly' });
+  await page.goto(`/d/${file.id}`);
+  await waitForSync(page);
+  await docEditor(page).click();
+  await page.keyboard.type('Already saved');
+  await waitForSync(page);
+
+  await page.getByRole('button', { name: /^Account:/ }).click();
+  await page.getByTestId('sign-out').click();
+  await expect(page).toHaveURL(/\/login$/);
+  const recent = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('titodocs-latest:')));
+  expect(recent).toEqual([]);
+  await context.close();
+});
+
+test('updates received from the server are not treated as unsent local edits', async ({ page, context, openAs }) => {
+  const file = await createFile(page, { type: 'doc', title: 'Remote update' });
+  await addMember(page, file.id, 'victor', 'editor');
+  await page.goto(`/d/${file.id}`);
+  await waitForSync(page);
+  await appStored(page);
+
+  const victor = await openAs('victor');
+  await victor.goto(`/d/${file.id}`);
+  await waitForSync(victor);
+  await docEditor(victor).click();
+  await victor.keyboard.type('Written by Victor');
+  await expect(docEditor(page).getByText('Written by Victor')).toBeVisible();
+  await page.waitForTimeout(100);
+
+  await context.setOffline(true);
+  await page.reload();
+  await expect(docEditor(page).getByText('Written by Victor')).toBeVisible();
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Account:/ }).click();
+  await page.getByTestId('sign-out').click();
+  await expect(page.getByRole('dialog', { name: 'Sign out and lose changes?' })).toHaveCount(0);
   await expect(page.getByText(/Couldn't reach the server/).last()).toBeVisible();
   await context.setOffline(false);
 });

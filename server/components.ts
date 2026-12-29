@@ -39,8 +39,9 @@ export function savePageVersion(
   const insert = db.prepare('INSERT INTO version_components (version_id, component_id, title, state) VALUES (?, ?, ?, ?)');
   for (const id of componentIds(page)) {
     const component = getFile(db, id);
-    const state = component?.type === 'component' ? getState(id) : null;
-    if (component && state) insert.run(versionId, id, component.title, state);
+    if (component?.type !== 'component') continue;
+    const state = getState(id) ?? Y.encodeStateAsUpdate(new Y.Doc());
+    insert.run(versionId, id, component.title, state);
   }
   return versionId;
 }

@@ -19,6 +19,7 @@ interface RoomRecord {
 
 let userId: string | null = null;
 let database: Promise<IDBDatabase | null> | null = null;
+const activeWriters = new Map<string, Set<() => Promise<void>>>();
 
 /** Resolves to null where IndexedDB is unavailable (some private windows): the app then works online only. */
 const open = (): Promise<IDBDatabase | null> =>
@@ -109,16 +110,29 @@ function readLastWords(key: string): Uint8Array | null {
   return stored ? Uint8Array.from(atob(stored), (char) => char.charCodeAt(0)) : null;
 }
 
-function keepLastWords(key: string, doc: Y.Doc, persistence: IndexeddbPersistence): () => void {
+interface LastWordsKeeper {
+  setPending(value: boolean): void;
+  stop(): void;
+}
+
+function keepLastWords(
+  owner: string,
+  key: string,
+  doc: Y.Doc,
+  persistence: IndexeddbPersistence,
+  initiallyPending: boolean,
+): LastWordsKeeper {
   let recent: { at: number; update: Uint8Array }[] = [];
-  const onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === persistence) return;
+  let pending = initiallyPending;
+  const onUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
+    if (origin === persistence || !transaction.local) return;
+    pending = true;
     const now = Date.now();
     recent = recent.filter(({ at }) => now - at < RECENT_MS);
     recent.push({ at: now, update });
   };
   const onHide = () => {
-    if (!recent.length) return;
+    if (userId !== owner || !pending || !recent.length) return;
     try {
       const earlier = readLastWords(key);
       const update = Y.mergeUpdates([...(earlier ? [earlier] : []), ...recent.map((entry) => entry.update)]);
@@ -132,9 +146,38 @@ function keepLastWords(key: string, doc: Y.Doc, persistence: IndexeddbPersistenc
     window.removeEventListener('pagehide', onHide);
   };
   doc.on('update', onUpdate);
-  doc.on('destroy', stop);
   window.addEventListener('pagehide', onHide);
-  return stop;
+  return {
+    setPending(value) {
+      pending = value;
+      if (!value) {
+        recent = [];
+        localStorage.removeItem(key);
+      }
+    },
+    stop,
+  };
+}
+
+function trackWriter(owner: string, doc: Y.Doc, stop: () => Promise<void>): () => Promise<void> {
+  let stopping: Promise<void> | null = null;
+  const onDestroy = () => {
+    void trackedStop();
+  };
+  const trackedStop = () => {
+    if (stopping) return stopping;
+    doc.off('destroy', onDestroy);
+    const writers = activeWriters.get(owner);
+    writers?.delete(trackedStop);
+    if (!writers?.size) activeWriters.delete(owner);
+    stopping = stop();
+    return stopping;
+  };
+  let writers = activeWriters.get(owner);
+  if (!writers) activeWriters.set(owner, (writers = new Set()));
+  writers.add(trackedStop);
+  doc.on('destroy', onDestroy);
+  return trackedStop;
 }
 
 export interface StoredRoom {
@@ -155,6 +198,10 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
   if (doc.isDestroyed) return null;
   const persistence = new IndexeddbPersistence(contentName(owner, room), doc);
   await persistence.whenSynced;
+  if (doc.isDestroyed || userId !== owner) {
+    await persistence.destroy();
+    return null;
+  }
   const lastWords = lastWordsKey(owner, room);
   const latest = readLastWords(lastWords);
   if (latest) {
@@ -163,7 +210,11 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
     await write(key, record);
     localStorage.removeItem(lastWords);
   }
-  const stopKeeping = keepLastWords(lastWords, doc, persistence);
+  const keeper = keepLastWords(owner, lastWords, doc, persistence, !!record.pending);
+  const stopWriting = trackWriter(owner, doc, async () => {
+    keeper.stop();
+    await persistence.destroy();
+  });
   let forgotten = false;
   return {
     persistence,
@@ -171,12 +222,13 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
     pending: !!record.pending,
     save(patch) {
       if (forgotten || userId !== owner) return;
+      if (patch.pending !== undefined) keeper.setPending(patch.pending);
       Object.assign(record, patch);
       void write(key, { ...record });
     },
     async forget() {
       forgotten = true;
-      stopKeeping();
+      await stopWriting();
       localStorage.removeItem(lastWords);
       await persistence.clearData();
       await remove(key);
@@ -203,8 +255,10 @@ export async function pendingRooms(): Promise<string[]> {
 export async function forgetAccount(): Promise<void> {
   if (!userId) return;
   const owner = userId;
-  // Rooms that are still open stop storing anything.
+  const stopping = [...(activeWriters.get(owner) ?? [])].map((stop) => stop());
+  // Room records that are still open stop storing anything while their persistence connections close.
   userId = null;
+  await Promise.all(stopping);
   const prefix = recordKey(owner, '');
   for (const key of await keys(prefix)) {
     indexedDB.deleteDatabase(contentName(owner, key.slice(prefix.length)));

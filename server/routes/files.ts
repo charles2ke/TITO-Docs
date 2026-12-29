@@ -515,7 +515,7 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     return rows.flatMap(({ component_id: id, title, state }) => {
       const component = getFile(db, id);
       const role = component && getRole(db, user.id, component);
-      return component && role ? [{ component, role, title, state }] : [];
+      return component && role && atLeast(role, 'editor') ? [{ component, role, title, state }] : [];
     });
   };
 

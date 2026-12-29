@@ -1,25 +1,56 @@
 // Keeps a copy of the app's own files, and of images in documents, so that TitoDocs opens without a connection.
 // Files and their content are stored by client/src/lib/offline.ts, never here.
 const APP = 'titodocs-app';
+const APP_BUILD_PREFIX = `${APP}:`;
 const IMAGES = 'titodocs-images';
 const INDEX = '/';
+let currentBuildName;
 
 const isAsset = (url) => url.origin === location.origin && url.pathname.startsWith('/assets/');
 const isShellFile = (url) => url.origin === location.origin && /^\/(theme-init\.js|favicon\.svg)$/.test(url.pathname);
+const isGatewayError = (response) => response.status >= 502 && response.status <= 504;
 
-/** Stores the start page. Its text changes with every new version of the app, whose old files are then dropped. */
-async function storeIndex(response) {
-  const cache = await caches.open(APP);
-  const previous = await cache.match(INDEX);
-  if (previous && (await previous.text()) !== (await response.clone().text())) {
-    for (const request of await cache.keys()) await cache.delete(request);
+function buildName(html) {
+  let hash = 2166136261;
+  for (let index = 0; index < html.length; index++) hash = Math.imul(hash ^ html.charCodeAt(index), 16777619);
+  return `${APP_BUILD_PREFIX}${(hash >>> 0).toString(36)}`;
+}
+
+async function currentAppCache() {
+  if (!currentBuildName) {
+    const index = await (await caches.open(APP)).match(INDEX);
+    if (index) currentBuildName = buildName(await index.text());
   }
-  await cache.put(INDEX, response);
+  return caches.open(currentBuildName ?? APP);
+}
+
+async function matchApp(request) {
+  const current = await currentAppCache();
+  const cached = await current.match(request);
+  if (cached) return cached;
+  for (const name of await caches.keys()) {
+    if (!name.startsWith(APP_BUILD_PREFIX) || name === currentBuildName) continue;
+    const previous = await (await caches.open(name)).match(request);
+    if (previous) return previous;
+  }
+  // Assets written by service workers from before build-specific caches were introduced.
+  return (await caches.open(APP)).match(request);
+}
+
+/** Stores each build separately, because open pages can still request chunks from the previous build. */
+async function storeIndex(response) {
+  const html = await response.clone().text();
+  currentBuildName = buildName(html);
+  await Promise.all([
+    (await caches.open(currentBuildName)).put(INDEX, response.clone()),
+    (await caches.open(APP)).put(INDEX, response),
+  ]);
 }
 
 async function navigate(request) {
   try {
     const response = await fetch(request);
+    if (isGatewayError(response)) return (await (await caches.open(APP)).match(INDEX)) ?? response;
     if (response.ok && response.headers.get('content-type')?.includes('text/html')) await storeIndex(response.clone());
     return response;
   } catch (error) {
@@ -30,8 +61,8 @@ async function navigate(request) {
 }
 
 async function cacheFirst(request) {
-  const cache = await caches.open(APP);
-  const cached = await cache.match(request);
+  const cache = await currentAppCache();
+  const cached = await matchApp(request);
   if (cached) return cached;
   const response = await fetch(request);
   if (response.ok) await cache.put(request, response.clone());
@@ -39,13 +70,17 @@ async function cacheFirst(request) {
 }
 
 async function networkFirst(request, name) {
-  const cache = await caches.open(name);
+  const cache = name === APP ? await currentAppCache() : await caches.open(name);
   try {
     const response = await fetch(request);
     if (response.status === 200) await cache.put(request, response.clone());
+    if (isGatewayError(response)) {
+      const cached = name === APP ? await matchApp(request) : await cache.match(request);
+      if (cached) return cached;
+    }
     return response;
   } catch (error) {
-    const cached = await cache.match(request);
+    const cached = name === APP ? await matchApp(request) : await cache.match(request);
     if (cached) return cached;
     throw error;
   }
@@ -53,10 +88,36 @@ async function networkFirst(request, name) {
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(fetch(INDEX, { cache: 'no-cache' }).then(storeIndex));
+  event.waitUntil(
+    fetch(INDEX, { cache: 'no-cache' }).then((response) => {
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) {
+        throw new Error(`Could not cache the app (${response.status})`);
+      }
+      return storeIndex(response);
+    }),
+  );
 });
 
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+      if (!clients.length) {
+        await currentAppCache();
+        const current = currentBuildName;
+        const pointer = await caches.open(APP);
+        const staleBuilds = (await caches.keys())
+            .filter((name) => name.startsWith(APP_BUILD_PREFIX) && name !== current)
+            .map((name) => caches.delete(name));
+        const legacyFiles = (await pointer.keys())
+          .filter((request) => new URL(request.url).pathname !== INDEX)
+          .map((request) => pointer.delete(request));
+        await Promise.all([...staleBuilds, ...legacyFiles]);
+      }
+      await self.clients.claim();
+    })(),
+  );
+});
 
 self.addEventListener('message', (event) => {
   if (event.data?.type !== 'cache') return;

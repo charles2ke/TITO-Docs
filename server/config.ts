@@ -14,6 +14,8 @@ export interface Config {
   /** Mark cookies `Secure` (enable when served over HTTPS). */
   secureCookies: boolean;
   allowRegistration: boolean;
+  /** The site's externally reachable address, used for links shown or sent to users. */
+  publicUrl?: string;
   /** Extra origins allowed to make state-changing requests / open collaboration sockets. */
   allowedOrigins: string[];
   trustProxy: boolean;
@@ -100,17 +102,18 @@ export function loadAiConfig(): AiConfig {
   };
 }
 
-function mailConfig(): MailConfig | undefined {
+function mailConfig(publicUrl: string | undefined): MailConfig | undefined {
   const smtpUrl = env('SMTP_URL');
   if (!smtpUrl) return undefined;
   const from = env('MAIL_FROM');
-  const publicUrl = env('PUBLIC_URL');
   if (!from || !publicUrl) throw new Error('SMTP_URL also needs MAIL_FROM and PUBLIC_URL.');
-  return { smtpUrl, from, publicUrl: trimSlash(publicUrl) };
+  return { smtpUrl, from, publicUrl };
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const production = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
+  const configuredPublicUrl = env('PUBLIC_URL');
+  const publicUrl = configuredPublicUrl ? trimSlash(configuredPublicUrl) : undefined;
   return {
     port: Number(process.env.PORT ?? 3000),
     host: process.env.HOST ?? '0.0.0.0',
@@ -118,6 +121,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     production,
     secureCookies: flag('SECURE_COOKIES', false),
     allowRegistration: flag('ALLOW_REGISTRATION', true),
+    publicUrl,
     allowedOrigins: (process.env.ALLOWED_ORIGINS ?? '')
       .split(',')
       .map((origin) => origin.trim())
@@ -126,7 +130,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     maxUploadBytes: Number(process.env.MAX_UPLOAD_MB ?? 10) * 1024 * 1024,
     sessionDays: 30,
     ai: loadAiConfig(),
-    mail: mailConfig(),
+    mail: mailConfig(publicUrl),
     ...overrides,
   };
 }

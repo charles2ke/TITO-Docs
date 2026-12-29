@@ -89,7 +89,7 @@ const query = (params: Record<string, string | undefined>): string => {
 };
 
 export const api = {
-  config: () => request<{ allowRegistration: boolean; emailReset: boolean }>('GET', '/auth/config'),
+  config: () => request<{ allowRegistration: boolean; emailReset: boolean; publicUrl: string | null }>('GET', '/auth/config'),
   me: () => request<{ user: CurrentUser | null }>('GET', '/auth/me'),
   login: (username: string, password: string) =>
     request<{ user: CurrentUser }>('POST', '/auth/login', { username, password }),

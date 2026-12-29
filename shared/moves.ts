@@ -25,7 +25,14 @@ type Parent = Y.XmlElement | Y.XmlFragment;
 type AnyType = Y.AbstractType<unknown>;
 type IsLive = (item: Y.Item) => boolean;
 
-const MAX_MOVES = 100;
+const MAX_RUNS_PER_MOVE = 10_000;
+const MAX_UNITS_PER_MOVE = 1_000_000;
+const MAX_SEEN_CLIENTS = 10_000;
+const MAX_MOVES_PER_TRANSACTION = 1_000;
+const MAX_UNITS_PER_TRANSACTION = 1_000_000;
+const MAX_COPY_IDS = 10_000;
+const MAX_COPY_INSPECTIONS = 100_000;
+const MAX_CARRY_WORK = 1_000_000;
 const live: IsLive = (item) => !item.deleted;
 const typeOf = (item: Y.Item): AnyType | null => (item.content instanceof Y.ContentType ? (item.content.type as AnyType) : null);
 
@@ -118,6 +125,68 @@ function itemAt(doc: Y.Doc, id: Id): Y.Item | null {
   return item instanceof Y.Item ? item : null;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const isUint = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** Reads an untrusted move stored by a client, rejecting records that could create unbounded or bogus paths. */
+function validMove(doc: Y.Doc, key: string, value: unknown): Move | null {
+  if (!isRecord(value) || !isUint(value.at) || !Array.isArray(value.runs) || !value.runs.length) return null;
+  if (value.runs.length > MAX_RUNS_PER_MOVE) return null;
+  if (value.restored !== undefined && typeof value.restored !== 'boolean') return null;
+
+  const runs: Run[] = [];
+  const ranges = new Map<string, [number, number][]>();
+  let units = 0;
+  for (const valueRun of value.runs) {
+    if (!Array.isArray(valueRun) || valueRun.length !== 5) return null;
+    const [oldClient, oldClock, newClient, newClock, length] = valueRun;
+    if (![oldClient, oldClock, newClient, newClock].every(isUint) || !isUint(length) || length === 0) return null;
+    const oldEnd = oldClock + length;
+    const newEnd = newClock + length;
+    if (!Number.isSafeInteger(oldEnd) || !Number.isSafeInteger(newEnd)) return null;
+    if (oldEnd > Y.getState(doc.store, oldClient) || newEnd > Y.getState(doc.store, newClient)) return null;
+    units += length;
+    if (!Number.isSafeInteger(units) || units > MAX_UNITS_PER_MOVE) return null;
+    runs.push([oldClient, oldClock, newClient, newClock, length]);
+    for (const [side, client, start, end] of [
+      ['old', oldClient, oldClock, oldEnd],
+      ['new', newClient, newClock, newEnd],
+    ] as const) {
+      const rangeKey = `${side}:${client}`;
+      const entries = ranges.get(rangeKey) ?? [];
+      entries.push([start, end]);
+      ranges.set(rangeKey, entries);
+    }
+  }
+  if (key !== `${runs[0]![2]}:${runs[0]![3]}`) return null;
+  for (const entries of ranges.values()) {
+    entries.sort((a, b) => a[0] - b[0]);
+    for (let index = 1; index < entries.length; index++) {
+      if (entries[index]![0] < entries[index - 1]![1]) return null;
+    }
+  }
+
+  let seen: Record<string, number> | undefined;
+  if (value.seen !== undefined) {
+    if (!isRecord(value.seen)) return null;
+    const entries = Object.entries(value.seen);
+    if (entries.length > MAX_SEEN_CLIENTS) return null;
+    seen = {};
+    for (const [name, clock] of entries) {
+      const client = Number(name);
+      if (!isUint(client) || String(client) !== name || !isUint(clock) || clock > Y.getState(doc.store, client)) return null;
+      seen[name] = clock;
+    }
+  }
+  return {
+    at: value.at,
+    runs,
+    ...(seen ? { seen } : {}),
+    ...(value.restored === true ? { restored: true } : {}),
+  };
+}
+
 const isUnderDeleted = (type: AnyType): boolean => {
   for (let item = type._item; item; item = (item.parent as AnyType)._item) if (item.deleted) return true;
   return false;
@@ -127,14 +196,29 @@ class Mover {
   doc: Y.Doc;
   moves: Y.Map<Move>;
   changed = new Map<string, Move>();
+  invalid = new Set<string>();
+  validated = new Map<string, Move | null>();
+  copyInspections = MAX_COPY_INSPECTIONS;
 
   constructor(doc: Y.Doc) {
     this.doc = doc;
     this.moves = doc.getMap<Move>(MOVES_FIELD);
   }
 
-  private *entries(): Generator<[string, Move]> {
-    for (const [key, move] of this.moves.entries()) yield [key, this.changed.get(key) ?? move];
+  read(key: string): Move | null {
+    const changed = this.changed.get(key);
+    if (changed) return changed;
+    if (this.validated.has(key)) return this.validated.get(key) ?? null;
+    const move = validMove(this.doc, key, this.moves.get(key));
+    this.validated.set(key, move);
+    if (!move) this.invalid.add(key);
+    return move;
+  }
+
+  discard(key: string): void {
+    this.changed.delete(key);
+    this.validated.set(key, null);
+    this.invalid.add(key);
   }
 
   /** How usable a place is: 2 for content that is there, 1 for content deleted from a block that is there. */
@@ -149,13 +233,19 @@ class Mover {
    * All other copies of moved content, nearest first, or only those made by the given moves. Moving a block, undoing that
    * and redoing it each make a new copy.
    */
-  *copies(start: Id, keys?: Set<string>): Generator<{ id: Id; key: string }> {
+  *copies(start: Id, keys?: Set<string>, excluded?: Set<string>): Generator<{ id: Id; key: string }> {
     const visited = new Set([`${start.client}:${start.clock}`]);
     const queue = [start];
-    for (let id = queue.shift(); id; id = queue.shift()) {
-      for (const [key, { runs }] of this.entries()) {
-        if (keys && !keys.has(key)) continue;
+    for (let index = 0; index < queue.length; index++) {
+      const id = queue[index]!;
+      for (const key of this.moves.keys()) {
+        if (this.copyInspections-- <= 0) return;
+        if ((keys && !keys.has(key)) || excluded?.has(key)) continue;
+        const move = this.read(key);
+        if (!move) continue;
+        const { runs } = move;
         for (const [oldClient, oldClock, newClient, newClock, length] of runs) {
+          if (this.copyInspections-- <= 0) return;
           const found: Id[] = [];
           if (oldClient === id.client && oldClock <= id.clock && id.clock < oldClock + length) {
             found.push({ client: newClient, clock: newClock + id.clock - oldClock });
@@ -167,6 +257,7 @@ class Mover {
             const name = `${copy.client}:${copy.clock}`;
             if (visited.has(name)) continue;
             visited.add(name);
+            if (visited.size > MAX_COPY_IDS) return;
             queue.push(copy);
             yield { id: copy, key };
           }
@@ -189,9 +280,13 @@ class Mover {
   }
 
   addRuns(key: string, runs: Run[]): void {
-    const move = this.changed.get(key) ?? structuredClone(this.moves.get(key)!);
+    const current = this.read(key);
+    if (!current) return;
+    const move: Move = { ...current, runs: current.runs.map((run) => [...run] as Run) };
     for (const run of runs) addRun(move.runs, run);
-    this.changed.set(key, move);
+    const checked = validMove(this.doc, key, move);
+    if (!checked) return;
+    this.changed.set(key, checked);
   }
 
   /** The type and index just before or after a unit of content. */
@@ -228,10 +323,25 @@ class Mover {
   }
 
   save(): void {
-    for (const [key, move] of this.changed) this.moves.set(key, move);
-    if (this.moves.size <= MAX_MOVES) return;
-    const oldest = [...this.moves.entries()].sort((a, b) => a[1].at - b[1].at);
-    for (const [key] of oldest.slice(0, this.moves.size - MAX_MOVES)) this.moves.delete(key);
+    for (const key of this.invalid) this.moves.delete(key);
+    for (const [key, move] of this.changed) if (!this.invalid.has(key)) this.moves.set(key, move);
+  }
+}
+
+class WorkBudget {
+  remaining: number;
+
+  constructor(remaining = MAX_CARRY_WORK) {
+    this.remaining = remaining;
+  }
+
+  take(amount = 1): boolean {
+    if (!Number.isSafeInteger(amount) || amount < 0 || amount > this.remaining) {
+      this.remaining = 0;
+      return false;
+    }
+    this.remaining -= amount;
+    return true;
   }
 }
 
@@ -264,13 +374,14 @@ function attributesAt(type: AnyType, index: number): Record<string, unknown> {
 }
 
 /** Copies a type including content that `isLive` accepts, even though it has just been deleted. */
-function copyType(type: AnyType, isLive: IsLive): Y.XmlElement | Y.XmlText | null {
+function copyType(type: AnyType, isLive: IsLive, budget: WorkBudget): Y.XmlElement | Y.XmlText | null {
   if (type instanceof Y.XmlText) {
     const copy = new Y.XmlText();
     const delta: { insert: string; attributes: Record<string, unknown> }[] = [];
     const attributes: Record<string, unknown> = {};
     for (const item of itemsOf(type as AnyType)) {
       if (!isLive(item)) continue;
+      if (!budget.take(item.countable ? item.length : 1)) return null;
       if (item.content instanceof Y.ContentFormat) applyFormat(attributes, item.content);
       else if (item.content instanceof Y.ContentString) delta.push({ insert: item.content.str, attributes: { ...attributes } });
     }
@@ -282,8 +393,9 @@ function copyType(type: AnyType, isLive: IsLive): Y.XmlElement | Y.XmlText | nul
   for (const [key, item] of type._map) if (isLive(item)) copy.setAttribute(key, item.content.getContent()[item.length - 1]);
   const children: (Y.XmlElement | Y.XmlText)[] = [];
   for (const item of itemsOf(type as AnyType)) {
+    if (!budget.take()) return null;
     const child = isLive(item) ? typeOf(item) : null;
-    const childCopy = child && copyType(child, isLive);
+    const childCopy = child && copyType(child, isLive, budget);
     if (childCopy) children.push(childCopy);
   }
   copy.insert(0, children);
@@ -293,20 +405,40 @@ function copyType(type: AnyType, isLive: IsLive): Y.XmlElement | Y.XmlText | nul
 /** Carries over what others had already changed in blocks that this transaction moved. */
 function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
   const { doc } = mover;
-  const keys = [...(transaction.changed.get(mover.moves as never) ?? [])].filter((key): key is string => key !== null);
+  const keys: string[] = [];
+  for (const key of transaction.changed.get(mover.moves as never) ?? []) {
+    if (key === null) continue;
+    if (keys.length < MAX_MOVES_PER_TRANSACTION) keys.push(key);
+    else mover.discard(key);
+  }
   // Content that was there until this transaction.
   const wasLive: IsLive = (item) => !item.deleted || Y.isDeleted(transaction.deleteSet, item.id);
   const seen = new Map<number, number>();
   const thisUpdate = new Set(keys);
-  const earlier = new Set([...mover.moves.keys()].filter((key) => !thisUpdate.has(key)));
   const isLive = (id: Id) => itemAt(doc, id)?.deleted === false;
-  const movedBefore = (id: Id) => [...mover.copies(id, earlier)].some((copy) => isLive(copy.id));
+  const movedBefore = (id: Id) => [...mover.copies(id, undefined, thisUpdate)].some((copy) => isLive(copy.id));
   const twice: Id[] = [];
+  let units = 0;
   for (const key of keys) {
-    const move = mover.moves.get(key);
+    const move = mover.read(key);
     if (!move?.seen) continue;
-    for (const [client, clock] of Object.entries(move.seen)) seen.set(+client, Math.max(clock, seen.get(+client) ?? 0));
-    const runs = structuredClone(move.runs);
+    const nextUnits = units + move.runs.reduce((sum, run) => sum + run[4], 0);
+    const newRanges = move.runs.every(
+      ([, , client, clock, length]) => clock >= (transaction.beforeState.get(client) ?? 0) && clock + length <= Y.getState(doc.store, client),
+    );
+    if (nextUnits > MAX_UNITS_PER_TRANSACTION || !newRanges) {
+      mover.discard(key);
+      continue;
+    }
+    const seenEntries = Object.entries(move.seen);
+    const extraSeen = seenEntries.reduce((count, [client]) => count + (seen.has(+client) ? 0 : 1), 0);
+    if (seen.size + extraSeen > MAX_SEEN_CLIENTS) {
+      mover.discard(key);
+      continue;
+    }
+    units = nextUnits;
+    for (const [client, clock] of seenEntries) seen.set(+client, Math.max(clock, seen.get(+client) ?? 0));
+    const runs = move.runs.map((run) => [...run] as Run);
     mover.changed.set(key, { at: move.at, runs: move.runs.map((run) => [...run] as Run) });
     // What undo restores was deleted before, by definition.
     if (move.restored) continue;
@@ -341,11 +473,13 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
   const seenLength = ({ id: { client, clock }, length }: Y.Item) =>
     clock >= (transaction.beforeState.get(client) ?? 0) ? length : Math.min(length, Math.max(0, (seen.get(client) ?? 0) - clock));
 
-  const visit = (type: AnyType) => {
+  const budget = new WorkBudget();
+  const visit = (type: AnyType): boolean => {
     let left: Id | null = null;
     const attributes: Record<string, unknown> = {};
     for (const item of itemsOf(type)) {
       if (!wasLive(item)) continue;
+      if (!budget.take()) return false;
       if (item.content instanceof Y.ContentFormat) {
         applyFormat(attributes, item.content);
         continue;
@@ -356,6 +490,7 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
       const skip = seenLength(item);
       if (skip < item.length && !mover.find(last)) {
         const start = item.id.clock + skip;
+        if (!budget.take(item.length - skip)) return false;
         if (skip > 0) left = { client: item.id.client, clock: start - 1 };
         const anchor = left && mover.find(left);
         const parent: Id | undefined = type._item?.id;
@@ -370,7 +505,7 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
             id = mover.insertText(to.type, to.index, item.content.str.slice(skip), attributes);
             if (id) added.push([item.id.client, start, id.client, id.clock, item.length - skip]);
           } else if (child) {
-            const copy = copyType(child, wasLive);
+            const copy = copyType(child, wasLive, budget);
             id = copy && mover.insertElement(to.type, to.index, copy);
             if (id) {
               added.push([item.id.client, item.id.clock, id.client, id.clock, 1]);
@@ -380,10 +515,11 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
           if (added.length) mover.addRuns((anchor ?? parentNow)!.key, added);
         }
       } else if (child) {
-        visit(child);
+        if (!visit(child)) return false;
       }
       left = last;
     }
+    return true;
   };
   const removed: AnyType[] = [];
   Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
@@ -391,18 +527,28 @@ function applyNewMoves(mover: Mover, transaction: Y.Transaction): void {
     const parent = item instanceof Y.Item ? (item.parent as AnyType)._item : null;
     if (type && !(parent && Y.isDeleted(transaction.deleteSet, parent.id))) removed.push(type);
   });
-  for (const type of removed) if (mover.find(type._item!.id)) visit(type);
+  for (const type of removed) {
+    if (!budget.take()) break;
+    if (mover.find(type._item!.id) && !visit(type)) break;
+  }
 
   // Two people moved the same block. The first move wins, unless that would lose something only the second copy has.
-  const isElsewhere = (type: AnyType): boolean =>
-    [...itemsOf(type)].every((item) => {
-      if (item.deleted || !item.countable) return true;
+  const isElsewhere = (type: AnyType): boolean => {
+    for (const item of itemsOf(type)) {
+      if (!budget.take()) return false;
+      if (item.deleted || !item.countable) continue;
       const child = typeOf(item);
       if (child && !isElsewhere(child)) return false;
-      return Array.from({ length: item.length }, (_, unit) => ({ client: item.id.client, clock: item.id.clock + unit })).every((id) =>
-        [...mover.copies(id)].some(({ id: copy }) => isLive(copy) || copy.clock < (transaction.beforeState.get(copy.client) ?? 0)),
-      );
-    });
+      if (!budget.take(item.length)) return false;
+      for (let unit = 0; unit < item.length; unit++) {
+        const id = { client: item.id.client, clock: item.id.clock + unit };
+        if (![...mover.copies(id)].some(({ id: copy }) => isLive(copy) || copy.clock < (transaction.beforeState.get(copy.client) ?? 0))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
   for (const copy of twice) {
     const id = mover.find(copy, thisUpdate)?.id ?? copy;
     const type = mover.typeAt(id);
@@ -428,11 +574,13 @@ export function readLateChanges(doc: Y.Doc, update: Uint8Array): LateChanges | n
 function applyLateChanges(mover: Mover, { structs, deleted }: LateChanges, before: Map<number, number>): void {
   const formats = new Map<string, { place: Id; side: 'after' | 'before' | 'inside'; key: string; attributes: Record<string, unknown> }>();
   const name = ({ client, clock }: Id) => `${client}:${clock}`;
+  const budget = new WorkBudget();
   let waiting = structs;
   for (let progress = true; progress && waiting.length; ) {
     progress = false;
     const later: Y.Item[] = [];
     for (const item of waiting) {
+      if (!budget.take()) return;
       const offset = Math.max(0, (before.get(item.id.client) ?? 0) - item.id.clock);
       const arrived = itemAt(mover.doc, { client: item.id.client, clock: item.id.clock + offset });
       // Next to a moved block rather than in one.
@@ -473,6 +621,7 @@ function applyLateChanges(mover: Mover, { structs, deleted }: LateChanges, befor
         formats.set(name(item.id), { place: anchor.id, side: anchor.side, key: anchor.key, attributes });
       } else if (item.content instanceof Y.ContentString) {
         let { index } = place;
+        if (!budget.take(item.length - offset)) return;
         for (let unit = offset; unit < item.length; unit++) {
           const id = Y.createID(item.id.client, item.id.clock + unit);
           // One character at a time, except that surrogate pairs have to stay together.
@@ -501,7 +650,7 @@ function applyLateChanges(mover: Mover, { structs, deleted }: LateChanges, befor
 export function carryOverMoves(transaction: Y.Transaction, late: LateChanges | null): void {
   const { doc } = transaction;
   const moves = doc.getMap<Move>(MOVES_FIELD);
-  const moved = [...(transaction.changed.get(moves as never) ?? [])].some((key) => key !== null && moves.get(key)?.seen);
+  const moved = [...(transaction.changed.get(moves as never) ?? [])].some((key) => key !== null);
   if (!moved && !late) return;
   doc.transact(() => {
     const mover = new Mover(doc);

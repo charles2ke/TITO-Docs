@@ -34,6 +34,7 @@ function collectXmlText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText | Y.XmlHo
 /** The parts of a component's items that people read: not their ids, colours, states and dates. */
 const TEXT_KEYS = ['text', 'description', 'notes'];
 const PERSON_KEYS = ['assignee', 'author'];
+const PEOPLE_KEYS = ['votes', 'upvotes'];
 
 function collectItem(value: unknown, parts: string[]): void {
   if (!value || typeof value !== 'object') return;
@@ -43,6 +44,13 @@ function collectItem(value: unknown, parts: string[]): void {
   };
   for (const key of TEXT_KEYS) add(item[key]);
   for (const key of PERSON_KEYS) add((item[key] as { name?: unknown } | null | undefined)?.name);
+  for (const key of PEOPLE_KEYS) {
+    const people = item[key];
+    if (!people || typeof people !== 'object' || Array.isArray(people)) continue;
+    for (const person of Object.values(people as Record<string, unknown>)) {
+      add((person as { name?: unknown } | null | undefined)?.name);
+    }
+  }
   if (Array.isArray(item.answers)) for (const answer of item.answers) collectItem(answer, parts);
 }
 

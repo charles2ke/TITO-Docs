@@ -27,9 +27,15 @@ const embed = async (client: Client, pageId: string, componentId: string) => {
 
 const task = (text: string) => {
   const item = new Y.Map<unknown>();
+  const votes = new Y.Map<{ id: string; name: string; color: string }>();
+  votes.set('voter-secret-id', { id: 'voter-secret-id', name: 'Ada Lovelace', color: '#abcdef' });
+  const upvotes = new Y.Map<{ id: string; name: string; color: string }>();
+  upvotes.set('upvoter-secret-id', { id: 'upvoter-secret-id', name: 'Katherine Johnson', color: '#fedcba' });
   item.set('id', 'secret-item-id');
   item.set('text', new Y.Text(text));
   item.set('assignee', { id: 'person-id', name: 'Grace Hopper', color: '#123456' });
+  item.set('votes', votes);
+  item.set('upvotes', upvotes);
   return item;
 };
 
@@ -68,8 +74,14 @@ describe('Loop components', () => {
     assert.match(found.snippet, /Book the zeppelin/);
     assert.deepEqual(found.page, { id: page, type: 'page', title: 'Plan', workspaceId: workspace });
     assert.equal((await search(alice, 'grace hopper')).length, 1);
+    assert.equal((await search(alice, 'ada lovelace')).length, 1);
+    assert.equal((await search(alice, 'katherine johnson')).length, 1);
     assert.deepEqual(await search(alice, 'secret-item-id'), []);
+    assert.deepEqual(await search(alice, 'voter-secret-id'), []);
+    assert.deepEqual(await search(alice, 'upvoter-secret-id'), []);
     assert.deepEqual(await search(alice, '#123456'), []);
+    assert.deepEqual(await search(alice, '#abcdef'), []);
+    assert.deepEqual(await search(alice, '#fedcba'), []);
     assert.deepEqual(await search(bob, 'zeppelin'), []);
 
     // Taken off its only page, a component no longer turns up.
@@ -109,6 +121,32 @@ describe('Loop components', () => {
     assert.equal((await bob.post(`/api/files/${page}/versions/${version.id}/restore-components`)).status, 404);
   });
 
+  it('save and restore components that were empty and unopened', async () => {
+    const blankPage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Blank page' });
+    const blank = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Blank tasks',
+    });
+    const onPage = await embed(alice, blankPage, blank);
+    const version = (await alice.post(`/api/files/${blankPage}/versions`, { name: 'Empty' })).data.version;
+    const { components } = (await alice.get(`/api/files/${blankPage}/versions/${version.id}/components`)).data;
+    assert.deepEqual(components.map((entry: { id: string }) => entry.id), [blank]);
+
+    const component = connect(server, alice, blank);
+    await component.synced;
+    component.document.getArray(ITEMS_FIELD).push([task('Added later')]);
+    await waitFor(() => liveTasks(blank).length === 1);
+    assert.deepEqual((await alice.post(`/api/files/${blankPage}/versions/${version.id}/restore-components`)).data, {
+      restored: 1,
+      skipped: 0,
+    });
+    await waitFor(() => component.document.getArray(ITEMS_FIELD).length === 0);
+    component.destroy();
+    onPage.destroy();
+  });
+
   it('keep private components private in the history of a shared page', async () => {
     const secret = await create(alice, { type: 'component', componentType: 'tasks', title: 'Private' });
     const component = connect(server, alice, secret);
@@ -128,7 +166,8 @@ describe('Loop components', () => {
 
     // Someone who may only look at a component cannot roll it back.
     await alice.post(`/api/files/${secret}/members`, { username: 'bob', role: 'viewer' });
-    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 1 });
+    assert.deepEqual(await ids(bob), [tasks]);
+    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 0 });
     component.destroy();
     onPage.destroy();
   });

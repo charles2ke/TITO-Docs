@@ -127,12 +127,23 @@ describe('admin', () => {
     assert.equal((await new Client(server.url).get('/api/admin/users')).status, 401);
 
     const { file } = (await cat.post('/api/files', { type: 'doc', title: 'Mine' })).data;
+    const { file: rootComponent } = (await root.post('/api/files', { type: 'component', title: 'Root component' })).data;
+    server.db
+      .prepare(
+        `INSERT INTO versions (id, file_id, name, auto, created_at, created_by, state)
+         VALUES ('admin-storage-version', ?, NULL, 0, 1, NULL, ?)`,
+      )
+      .run(file.id, Buffer.from([1, 2]));
+    server.db
+      .prepare('INSERT INTO version_components (version_id, component_id, title, state) VALUES (?, ?, ?, ?)')
+      .run('admin-storage-version', rootComponent.id, 'Snapshot', Buffer.from([3, 4, 5]));
     const list = (await root.get('/api/admin/users')).data.users;
     const catInfo = list.find((user: { username: string }) => user.username === 'cat');
     assert.equal(catInfo.files, 1);
-    assert.equal(typeof catInfo.storage, 'number');
+    assert.equal(catInfo.storage, 5);
     assert.ok(!JSON.stringify(list).includes('scrypt'));
     const own = list.find((user: { username: string }) => user.username === 'root');
+    assert.equal(own.storage, 0);
     assert.equal((await root.patch(`/api/admin/users/${own.id}`, { admin: false })).status, 400);
 
     // An admin's link leaves the current password alone until it's used.

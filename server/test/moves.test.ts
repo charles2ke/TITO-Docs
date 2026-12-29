@@ -190,6 +190,46 @@ describe('moved blocks', () => {
     }
   });
 
+  it('drop malformed and overlapping move records before carrying changes', () => {
+    const { server, mover, writer } = setup('one', 'two');
+    const first = (body(mover).get(0) as Y.XmlElement)._item!.id;
+    const second = (body(mover).get(1) as Y.XmlElement)._item!.id;
+    const moves = mover.getMap<unknown>(MOVES_FIELD);
+    const missingClock = Y.getState(mover.store, second.client);
+    moves.set('empty', { at: Date.now(), runs: [], seen: {} });
+    moves.set(`${second.client}:${missingClock}`, {
+      at: Date.now(),
+      runs: [[first.client, first.clock, second.client, missingClock, 1]],
+      seen: {},
+    });
+    moves.set(`${second.client}:${second.clock}`, {
+      at: Date.now(),
+      runs: [
+        [first.client, first.clock, second.client, second.clock, 1],
+        [first.client, first.clock, second.client, second.clock, 1],
+      ],
+      seen: Object.fromEntries(Y.decodeStateVector(Y.encodeStateVector(mover))),
+    });
+    server.sync(mover);
+    assert.equal(server.doc.getMap(MOVES_FIELD).size, 0);
+
+    textOf(writer, 0, 0).insert(3, '!');
+    moveBlock(body(mover), 0, body(mover), 2, null);
+    assert.equal(converged(server, mover, writer), p('two') + p('one!'));
+  });
+
+  it('retain move paths beyond the old count boundary for offline merges', () => {
+    const { server, mover, writer } = setup('one');
+    for (let index = 0; index < 105; index++) {
+      moveBlock(body(mover), 0, body(mover), 1, null);
+      server.sync(mover);
+    }
+    assert.ok(server.doc.getMap(MOVES_FIELD).size > 100);
+
+    textOf(writer, 0, 0).insert(3, '!');
+    assert.equal(converged(server, mover, writer), p('one!'));
+  });
+
   it('keep text typed in them through the real server', async () => {
     const server = await startTestServer();
     try {

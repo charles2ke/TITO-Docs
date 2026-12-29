@@ -139,13 +139,13 @@ export const MIGRATIONS: (string | ((db: DB) => void))[] = [
       CREATE INDEX version_components_component ON version_components(component_id);
     `);
     const rows = db
-      .prepare(
-        `SELECT f.id, f.type, y.state FROM files f JOIN ydocs y ON y.name = f.id WHERE f.type IN ('page', 'component')`,
-      )
-      .all() as { id: string; type: FileType; state: Uint8Array }[];
+      .prepare(`SELECT f.id, f.type FROM files f JOIN ydocs y ON y.name = f.id WHERE f.type IN ('page', 'component')`)
+      .all() as { id: string; type: FileType }[];
+    const readState = db.prepare('SELECT state FROM ydocs WHERE name = ?');
     for (const row of rows) {
+      const { state } = readState.get(row.id) as { state: Uint8Array };
       const doc = new Y.Doc();
-      Y.applyUpdate(doc, row.state);
+      Y.applyUpdate(doc, state);
       if (row.type === 'page') trackPageComponents(db, row.id, doc);
       else db.prepare('UPDATE files SET text_content = ? WHERE id = ?').run(extractText(doc, row.type), row.id);
       doc.destroy();

@@ -98,7 +98,6 @@ export function ResetPasswordPage() {
   const [token] = useState(() => window.location.hash.slice(1));
   const [username, setUsername] = useState<string | null>(null);
   const [password, setPassword] = useState('');
-  const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -109,13 +108,6 @@ export function ResetPasswordPage() {
     );
   }, [token]);
 
-  if (done) {
-    return (
-      <Card title="Password changed">
-        <p role="status">You’ve been signed out everywhere. Sign in with your new password.</p>
-      </Card>
-    );
-  }
   if (username === null) {
     return error ? <Card title="Choose a new password" error={error}>{null}</Card> : <FullPageSpinner />;
   }
@@ -124,7 +116,7 @@ export function ResetPasswordPage() {
     setError('');
     try {
       await api.resetPassword(token, password);
-      setDone(true);
+      window.location.assign('/login');
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {

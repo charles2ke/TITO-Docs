@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type { Config } from '../config.ts';
 import type { Collab } from '../collab.ts';
 import type { DB } from '../db.ts';
@@ -29,14 +29,31 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
   const router = Router();
   const loginLimiter = new RateLimiter(10, 15 * 60 * 1000);
   const loginAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
+  const emailPasswordLimiter = new RateLimiter(10, 15 * 60 * 1000);
+  const emailPasswordAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
+  const changePasswordLimiter = new RateLimiter(10, 15 * 60 * 1000);
+  const changePasswordAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
   const registerLimiter = new RateLimiter(20, 60 * 60 * 1000);
   const forgotAddressLimiter = new RateLimiter(20, 60 * 60 * 1000);
   const forgotAccountLimiter = new RateLimiter(3, 60 * 60 * 1000);
   const resetLimiter = new RateLimiter(30, 60 * 60 * 1000);
   const mailer = createMailer(config.mail);
+  const verificationRateLimit = (account: RateLimiter, address: RateLimiter): RequestHandler => (req, _res, next) => {
+    if (!address.take(req.ip ?? 'unknown') || !account.take(currentUser(req).id)) {
+      next(new HttpError(429, 'Too many password attempts. Try again in a few minutes.'));
+    } else {
+      next();
+    }
+  };
+  const emailPasswordRateLimit = verificationRateLimit(emailPasswordLimiter, emailPasswordAddressLimiter);
+  const changePasswordRateLimit = verificationRateLimit(changePasswordLimiter, changePasswordAddressLimiter);
 
   router.get('/config', (_req, res) => {
-    res.json({ allowRegistration: config.allowRegistration, emailReset: !!mailer });
+    res.json({
+      allowRegistration: config.allowRegistration,
+      emailReset: !!mailer,
+      publicUrl: config.publicUrl ?? config.mail?.publicUrl ?? null,
+    });
   });
 
   router.get('/me', (req, res) => {
@@ -110,16 +127,23 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
   });
 
   // Changing where reset links go needs the password, so that a borrowed session can't take the account over.
-  router.put('/email', requireAuth, async (req, res) => {
-    const user = currentUser(req);
-    const email = optionalString(req.body?.email, 'Email', 254) ?? null;
-    if (email && !EMAIL_PATTERN.test(email)) throw badRequest('That does not look like an email address.');
-    const password = requireString(req.body?.password, 'Current password', { max: 200, trim: false });
-    if (!(await verifyPassword(password, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
-    db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, user.id);
-    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
-    res.json({ user: toCurrentUser(getUserById(db, user.id)!) });
-  });
+  router.put(
+    '/email',
+    requireAuth,
+    emailPasswordRateLimit,
+    // codeql[js/missing-rate-limiting] The preceding custom middleware limits both the account and address.
+    async (req, res) => {
+      const user = currentUser(req);
+      const email = optionalString(req.body?.email, 'Email', 254) ?? null;
+      if (email && !EMAIL_PATTERN.test(email)) throw badRequest('That does not look like an email address.');
+      const password = requireString(req.body?.password, 'Current password', { max: 200, trim: false });
+      if (!(await verifyPassword(password, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      emailPasswordLimiter.reset(user.id);
+      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, user.id);
+      db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+      res.json({ user: toCurrentUser(getUserById(db, user.id)!) });
+    },
+  );
 
   router.post('/forgot', (req, res) => {
     if (!mailer) throw new HttpError(404, 'This server cannot send email. Ask the server admin for a reset link.');
@@ -156,23 +180,30 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
     res.json({ username: user.username });
   });
 
-  router.post('/password', requireAuth, async (req, res) => {
-    const user = currentUser(req);
-    const current = requireString(req.body?.currentPassword, 'Current password', { max: 200, trim: false });
-    const next = requireString(req.body?.newPassword, 'New password', { min: 8, max: 200, trim: false });
-    if (!(await verifyPassword(current, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), user.id);
-    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
-    // Sign out every other session.
-    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-    const tokenHash = token ? hashToken(token) : '';
-    const revoked = db
-      .prepare('SELECT token_hash FROM sessions WHERE user_id = ? AND token_hash != ?')
-      .all(user.id, tokenHash) as { token_hash: string }[];
-    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, tokenHash);
-    collab.closeSessions(revoked.map((session) => session.token_hash));
-    res.json({ ok: true });
-  });
+  router.post(
+    '/password',
+    requireAuth,
+    changePasswordRateLimit,
+    // codeql[js/missing-rate-limiting] The preceding custom middleware limits both the account and address.
+    async (req, res) => {
+      const user = currentUser(req);
+      const current = requireString(req.body?.currentPassword, 'Current password', { max: 200, trim: false });
+      const next = requireString(req.body?.newPassword, 'New password', { min: 8, max: 200, trim: false });
+      if (!(await verifyPassword(current, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      changePasswordLimiter.reset(user.id);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), user.id);
+      db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+      // Sign out every other session.
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const tokenHash = token ? hashToken(token) : '';
+      const revoked = db
+        .prepare('SELECT token_hash FROM sessions WHERE user_id = ? AND token_hash != ?')
+        .all(user.id, tokenHash) as { token_hash: string }[];
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, tokenHash);
+      collab.closeSessions(revoked.map((session) => session.token_hash));
+      res.json({ ok: true });
+    },
+  );
 
   return router;
 }
