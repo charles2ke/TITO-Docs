@@ -1,22 +1,22 @@
 import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router';
-import type { PublicUser } from '@shared/types';
+import type { CurrentUser } from '@shared/types';
 import { api } from './api';
 import { setCollabUser } from './collab';
 
 interface AuthState {
-  user: PublicUser | null;
-  setUser(user: PublicUser | null): void;
+  user: CurrentUser | null;
+  setUser(user: CurrentUser | null): void;
   logout(): Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUserState] = useState<PublicUser | null>(null);
+  const [user, setUserState] = useState<CurrentUser | null>(null);
   const [loaded, setLoaded] = useState(false);
 
-  const setUser = useCallback((next: PublicUser | null) => {
+  const setUser = useCallback((next: CurrentUser | null) => {
     setCollabUser(next);
     setUserState(next);
   }, []);
@@ -53,7 +53,7 @@ export function useAuth(): AuthState {
 }
 
 /** The signed-in user; only valid below <RequireAuth>. */
-export function useUser(): PublicUser {
+export function useUser(): CurrentUser {
   const { user } = useAuth();
   if (!user) throw new Error('No signed-in user');
   return user;

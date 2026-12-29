@@ -96,6 +96,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             minLength={mode === 'register' ? 8 : 1}
           />
         </label>
+        {mode === 'login' && (
+          <Link className="auth-forgot" to="/forgot-password">
+            Forgot your password?
+          </Link>
+        )}
         <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
           {mode === 'login' ? 'Sign in' : 'Create account'}
         </button>

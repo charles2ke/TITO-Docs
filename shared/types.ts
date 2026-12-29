@@ -45,6 +45,21 @@ export interface PublicUser {
   color: string;
 }
 
+export interface CurrentUser extends PublicUser {
+  email: string | null;
+  admin: boolean;
+}
+
+export interface AdminUser extends CurrentUser {
+  createdAt: number;
+  disabled: boolean;
+  /** When they last signed in, if they still have a session. */
+  lastSignIn: number | null;
+  files: number;
+  /** Bytes used by their files, version history and uploaded images. */
+  storage: number;
+}
+
 export interface FileMeta {
   id: string;
   type: FileType;

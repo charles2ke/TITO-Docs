@@ -5,7 +5,7 @@ import { join } from 'node:path';
 export type DB = DatabaseSync;
 
 // Each entry upgrades the schema by one version (tracked with PRAGMA user_version).
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `
   CREATE TABLE users (
     id TEXT PRIMARY KEY,
@@ -98,6 +98,21 @@ const MIGRATIONS: string[] = [
     size INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   );
+  `,
+  `
+  ALTER TABLE users ADD COLUMN email TEXT COLLATE NOCASE;
+  ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN disabled_at INTEGER;
+  CREATE INDEX users_email ON users(email);
+
+  -- Single-use links for choosing a new password. Only a hash of each link's token is kept.
+  CREATE TABLE password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX password_resets_user ON password_resets(user_id);
   `,
 ];
 

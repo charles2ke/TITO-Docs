@@ -58,3 +58,58 @@ test.describe('signed out', () => {
     await expect(page.getByRole('textbox', { name: 'File name' })).toHaveValue('Deep link');
   });
 });
+
+test('an admin resets a password with a link, and disables an account', async ({ browser }) => {
+  const signedOut = { storageState: { cookies: [], origins: [] } };
+  const username = `pat${Date.now().toString(36)}`;
+  const theirs = await (await browser.newContext(signedOut)).newPage();
+  const registered = await theirs.request.post('/api/auth/register', {
+    data: { username, password: 'forgotten-password', displayName: 'Pat Forgetful' },
+  });
+  expect(registered.status()).toBe(201);
+  await theirs.goto('/');
+  await theirs.getByRole('button', { name: 'Account: Pat Forgetful' }).click();
+  await expect(theirs.getByRole('menuitem', { name: 'Admin' })).toHaveCount(0);
+
+  const admin = await (await browser.newContext(signedOut)).newPage();
+  await admin.goto('/login');
+  await admin.getByLabel('Username').fill('ada');
+  await admin.getByLabel('Password').fill('admin-pass-123');
+  await admin.getByRole('button', { name: 'Sign in' }).click();
+  await admin.getByRole('button', { name: 'Account: Ada Admin' }).click();
+  await admin.getByRole('menuitem', { name: 'Admin' }).click();
+  const row = admin.getByTestId(`admin-user-${username}`);
+  await expect(row).toContainText('Active');
+  await snap(admin, 'admin-users');
+  await row.getByRole('button', { name: 'Reset link' }).click();
+  const link = await admin.getByLabel('Link', { exact: true }).inputValue();
+  await snap(admin, 'admin-reset-link');
+  await admin.getByRole('button', { name: 'Close' }).click();
+
+  await theirs.goto('/forgot-password');
+  await expect(theirs.getByText('Ask its admin for a link')).toBeVisible();
+  await theirs.goto(link);
+  await expect(theirs.getByLabel('Username')).toHaveValue(username);
+  await theirs.getByLabel(/New password/).fill('a-new-password');
+  await snap(theirs, 'auth-reset-password');
+  await theirs.getByRole('button', { name: 'Change password' }).click();
+  await expect(theirs.getByRole('heading', { name: 'Password changed' })).toBeVisible();
+
+  const signIn = async (password: string) => {
+    await theirs.goto('/login');
+    await theirs.getByLabel('Username').fill(username);
+    await theirs.getByLabel('Password').fill(password);
+    await theirs.getByRole('button', { name: 'Sign in' }).click();
+  };
+  await signIn('forgotten-password');
+  await expect(theirs.getByRole('alert')).toHaveText('Incorrect username or password.');
+  await signIn('a-new-password');
+  await expect(theirs.getByRole('button', { name: 'Account: Pat Forgetful' })).toBeVisible();
+
+  await row.getByRole('button', { name: 'Disable' }).click();
+  await admin.getByRole('dialog').getByRole('button', { name: 'Disable' }).click();
+  await expect(row).toContainText('Disabled');
+  await signIn('a-new-password');
+  await expect(theirs.getByRole('alert')).toContainText('This account is disabled');
+  await Promise.all([admin.context().close(), theirs.context().close()]);
+});

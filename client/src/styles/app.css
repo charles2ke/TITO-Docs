@@ -40,9 +40,56 @@
   font-weight: 600;
 }
 
+.auth-forgot {
+  align-self: flex-start;
+  font-size: 13px;
+}
+
 .auth-switch {
   text-align: center;
   color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ admin */
+
+.admin-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.admin-table-wrap {
+  overflow-x: auto;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.admin-table th {
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.admin-table .number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 /* ------------------------------------------------------------------ home */

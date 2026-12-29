@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Link } from 'react-router';
-import { Cloud, CloudOff, Eye, LoaderCircle, Lock, LogOut, Monitor, Moon, Star, Sun, UserRound, Users } from 'lucide-react';
+import { Link, useNavigate } from 'react-router';
+import { Cloud, CloudOff, Eye, LoaderCircle, Lock, LogOut, Monitor, Moon, ShieldUser, Star, Sun, UserRound, Users } from 'lucide-react';
 import { canEdit, type FileMeta } from '@shared/types';
 import { api, errorMessage } from '../api';
 import { useAuth, useUser } from '../auth';
@@ -16,6 +16,7 @@ export function UserMenu() {
   const user = useUser();
   const { logout } = useAuth();
   const { setting, setSetting } = useTheme();
+  const navigate = useNavigate();
   const [profileOpen, setProfileOpen] = useState(false);
   return (
     <>
@@ -30,6 +31,7 @@ export function UserMenu() {
         items={[
           { type: 'label', label: `${user.displayName} (@${user.username})` },
           { label: 'Profile & password…', icon: <UserRound size={16} />, onSelect: () => setProfileOpen(true) },
+          ...(user.admin ? [{ label: 'Admin', icon: <ShieldUser size={16} />, onSelect: () => void navigate('/admin') }] : []),
           separator,
           { label: 'Light theme', icon: <Sun size={16} />, checked: setting === 'light', onSelect: () => setSetting('light') },
           { label: 'Dark theme', icon: <Moon size={16} />, checked: setting === 'dark', onSelect: () => setSetting('dark') },
@@ -49,6 +51,8 @@ function ProfileDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const [displayName, setDisplayName] = useState(user.displayName);
   const [color, setColor] = useState(user.color);
+  const [email, setEmail] = useState(user.email ?? '');
+  const [emailPassword, setEmailPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState('');
@@ -59,6 +63,17 @@ function ProfileDialog({ onClose }: { onClose: () => void }) {
       setUser((await api.updateProfile({ displayName, color })).user);
       toast.show('Profile updated', { kind: 'success' });
       onClose();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    }
+  };
+
+  const saveEmail = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      setUser((await api.changeEmail(email, emailPassword)).user);
+      toast.show(email.trim() ? 'Email saved' : 'Email removed', { kind: 'success' });
+      setEmailPassword('');
     } catch (caught) {
       setError(errorMessage(caught));
     }
@@ -91,6 +106,29 @@ function ProfileDialog({ onClose }: { onClose: () => void }) {
         <div className="dialog-actions">
           <button className="btn btn-primary" type="submit">
             Save profile
+          </button>
+        </div>
+      </form>
+      <hr />
+      <form className="form" onSubmit={saveEmail}>
+        <h3 className="section-title">Email for password resets</h3>
+        <label className="field">
+          <span>Email (only you and server admins see it)</span>
+          <input type="email" autoComplete="email" value={email} maxLength={254} onChange={(event) => setEmail(event.target.value)} />
+        </label>
+        <label className="field">
+          <span>Your password, to confirm</span>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={emailPassword}
+            onChange={(event) => setEmailPassword(event.target.value)}
+            required
+          />
+        </label>
+        <div className="dialog-actions">
+          <button className="btn" type="submit">
+            Save email
           </button>
         </div>
       </form>

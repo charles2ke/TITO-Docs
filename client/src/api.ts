@@ -1,7 +1,9 @@
 import type {
+  AdminUser,
   AiProviderInfo,
   AiRequest,
   ComponentType,
+  CurrentUser,
   FileDetails,
   FileMeta,
   FileType,
@@ -68,17 +70,28 @@ const query = (params: Record<string, string | undefined>): string => {
 };
 
 export const api = {
-  config: () => request<{ allowRegistration: boolean }>('GET', '/auth/config'),
-  me: () => request<{ user: PublicUser | null }>('GET', '/auth/me'),
+  config: () => request<{ allowRegistration: boolean; emailReset: boolean }>('GET', '/auth/config'),
+  me: () => request<{ user: CurrentUser | null }>('GET', '/auth/me'),
   login: (username: string, password: string) =>
-    request<{ user: PublicUser }>('POST', '/auth/login', { username, password }),
+    request<{ user: CurrentUser }>('POST', '/auth/login', { username, password }),
   register: (username: string, password: string, displayName: string) =>
-    request<{ user: PublicUser }>('POST', '/auth/register', { username, password, displayName }),
+    request<{ user: CurrentUser }>('POST', '/auth/register', { username, password, displayName }),
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   updateProfile: (patch: { displayName?: string; color?: string }) =>
-    request<{ user: PublicUser }>('PATCH', '/auth/me', patch),
+    request<{ user: CurrentUser }>('PATCH', '/auth/me', patch),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),
+  changeEmail: (email: string, password: string) =>
+    request<{ user: CurrentUser }>('PUT', '/auth/email', { email, password }),
+  forgotPassword: (account: string) => request<{ ok: true }>('POST', '/auth/forgot', { account }),
+  checkResetToken: (token: string) => request<{ username: string }>('POST', '/auth/reset/check', { token }),
+  resetPassword: (token: string, password: string) =>
+    request<{ username: string }>('POST', '/auth/reset', { token, password }),
+
+  adminUsers: () => request<{ users: AdminUser[] }>('GET', '/admin/users'),
+  adminUpdateUser: (id: string, patch: { disabled?: boolean; admin?: boolean }) =>
+    request<{ users: AdminUser[] }>('PATCH', `/admin/users/${id}`, patch),
+  adminResetLink: (id: string) => request<{ token: string }>('POST', `/admin/users/${id}/reset`),
 
   listFiles: (view: FileView, type?: FileType) => request<{ files: FileMeta[] }>('GET', `/files${query({ view, type })}`),
   search: (q: string, type?: FileType) => request<{ files: SearchResult[] }>('GET', `/files${query({ q, type })}`),

@@ -14,25 +14,33 @@ import {
   requireString,
   startSession,
 } from '../http.ts';
-import { createUser, getUserById, getUserByUsername, toPublicUser } from '../models.ts';
+import { createMailer } from '../mail.ts';
+import { createUser, getUserById, getUserByUsername, toCurrentUser, type UserRow } from '../models.ts';
+import { completePasswordReset, createPasswordReset, endUserSessions, findPasswordReset } from '../password-reset.ts';
 import { hashPassword, hashToken, randomColor, verifyPassword } from '../security.ts';
 import { parseCookies, SESSION_COOKIE } from '../http.ts';
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const EMAIL_PATTERN = /^[^\s@<>",;:]+@[^\s@<>",;:]+$/;
+const EMAIL_LINK_MS = 60 * 60 * 1000;
 
 export function authRoutes(db: DB, config: Config, collab: Collab): Router {
   const router = Router();
   const loginLimiter = new RateLimiter(10, 15 * 60 * 1000);
   const loginAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
   const registerLimiter = new RateLimiter(20, 60 * 60 * 1000);
+  const forgotAddressLimiter = new RateLimiter(20, 60 * 60 * 1000);
+  const forgotAccountLimiter = new RateLimiter(3, 60 * 60 * 1000);
+  const resetLimiter = new RateLimiter(30, 60 * 60 * 1000);
+  const mailer = createMailer(config.mail);
 
   router.get('/config', (_req, res) => {
-    res.json({ allowRegistration: config.allowRegistration });
+    res.json({ allowRegistration: config.allowRegistration, emailReset: !!mailer });
   });
 
   router.get('/me', (req, res) => {
-    res.json({ user: req.user ? toPublicUser(req.user) : null });
+    res.json({ user: req.user ? toCurrentUser(req.user) : null });
   });
 
   router.post('/register', async (req, res) => {
@@ -54,7 +62,7 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
       throw error;
     }
     startSession(db, config, res, user.id);
-    res.status(201).json({ user: toPublicUser(user) });
+    res.status(201).json({ user: toCurrentUser(user) });
   });
 
   router.post('/login', async (req, res) => {
@@ -75,9 +83,10 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
     if (!latestUser || latestUser.password_hash !== user.password_hash) {
       throw new HttpError(401, 'Incorrect username or password.');
     }
+    if (latestUser.disabled_at) throw forbidden('This account is disabled. Ask the server admin for help.');
     loginLimiter.reset(key);
     startSession(db, config, res, latestUser.id);
-    res.json({ user: toPublicUser(latestUser) });
+    res.json({ user: toCurrentUser(latestUser) });
   });
 
   router.post('/logout', (req, res) => {
@@ -97,7 +106,54 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
       color ?? null,
       user.id,
     );
-    res.json({ user: toPublicUser(getUserById(db, user.id)!) });
+    res.json({ user: toCurrentUser(getUserById(db, user.id)!) });
+  });
+
+  // Changing where reset links go needs the password, so that a borrowed session can't take the account over.
+  router.put('/email', requireAuth, async (req, res) => {
+    const user = currentUser(req);
+    const email = optionalString(req.body?.email, 'Email', 254) ?? null;
+    if (email && !EMAIL_PATTERN.test(email)) throw badRequest('That does not look like an email address.');
+    const password = requireString(req.body?.password, 'Current password', { max: 200, trim: false });
+    if (!(await verifyPassword(password, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+    db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, user.id);
+    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+    res.json({ user: toCurrentUser(getUserById(db, user.id)!) });
+  });
+
+  router.post('/forgot', (req, res) => {
+    if (!mailer) throw new HttpError(404, 'This server cannot send email. Ask the server admin for a reset link.');
+    const account = requireString(req.body?.account, 'Username or email', { max: 254 });
+    if (!forgotAddressLimiter.take(req.ip ?? 'unknown')) throw new HttpError(429, 'Too many requests. Try again later.');
+    // The same answer whether or not the account exists, sent before any email so that timing doesn't tell either.
+    res.json({ ok: true });
+    const users = db
+      .prepare('SELECT * FROM users WHERE (username = ? OR email = ?) AND email IS NOT NULL AND disabled_at IS NULL')
+      .all(account, account) as unknown as UserRow[];
+    for (const user of users) {
+      if (!forgotAccountLimiter.take(user.id)) continue;
+      const token = createPasswordReset(db, user.id, EMAIL_LINK_MS);
+      mailer
+        .sendPasswordReset({ to: user.email!, name: user.display_name, username: user.username, token })
+        .catch((error: unknown) => console.error('Could not send a password reset email:', error));
+    }
+  });
+
+  router.post('/reset/check', (req, res) => {
+    if (!resetLimiter.take(req.ip ?? 'unknown')) throw new HttpError(429, 'Too many requests. Try again later.');
+    const user = findPasswordReset(db, requireString(req.body?.token, 'Token', { max: 200 }));
+    if (!user) throw badRequest('This link has expired or was already used. Ask for a new one.');
+    res.json({ username: user.username });
+  });
+
+  router.post('/reset', async (req, res) => {
+    if (!resetLimiter.take(req.ip ?? 'unknown')) throw new HttpError(429, 'Too many requests. Try again later.');
+    const token = requireString(req.body?.token, 'Token', { max: 200 });
+    const password = requireString(req.body?.password, 'New password', { min: 8, max: 200, trim: false });
+    const user = await completePasswordReset(db, token, password);
+    if (!user) throw badRequest('This link has expired or was already used. Ask for a new one.');
+    collab.closeSessions(endUserSessions(db, user.id));
+    res.json({ username: user.username });
   });
 
   router.post('/password', requireAuth, async (req, res) => {
@@ -106,6 +162,7 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
     const next = requireString(req.body?.newPassword, 'New password', { min: 8, max: 200, trim: false });
     if (!(await verifyPassword(current, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), user.id);
+    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
     // Sign out every other session.
     const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
     const tokenHash = token ? hashToken(token) : '';

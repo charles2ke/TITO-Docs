@@ -81,7 +81,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - **Update:** improve the writing, fix spelling and grammar, make it shorter or longer, translate it, or change it as you describe.
 
   It works on the selected text, or on the whole document when nothing is selected. Replace the selection with the reply, insert it below or copy it.
-- **Accounts and settings:** accounts with a username and password, a light, dark or system theme, and a keyboard shortcuts list.
+- **Accounts and settings:** accounts with a username and password, password resets by email or a link from an admin, an admin screen (accounts, storage, disabling), a light, dark or system theme, and a keyboard shortcuts list.
 
 ## Running it
 
@@ -115,7 +115,12 @@ The container runs as the unprivileged `node` user and keeps its data in the `/d
 
 ### Resetting a password
 
-There's no admin screen. If someone forgets their password, run this on the server, with the same `DATA_DIR` as the server:
+People can reset a forgotten password themselves in two ways:
+
+- **By email**, if they saved an email address in their profile and the server can send email (`SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` below). The address isn't checked when it's saved, so a typo sends reset links to someone else.
+- **With a link from an admin**, made on the admin screen. It works once, for 24 hours.
+
+You can also do it on the server, with the same `DATA_DIR` as the server:
 
 ```sh
 npm run reset-password -- <username>
@@ -124,6 +129,16 @@ docker exec titodocs node server/reset-password.ts <username>
 ```
 
 It prints a new random password and signs the account out everywhere. Pages they already have open keep their live connection until it reconnects. They can then choose a new password in their settings.
+
+### Admins
+
+The admin screen (in the account menu) lists accounts with their files and storage. Admins can make reset links, disable and enable accounts, and make others admins. Make the first admin from the command line, once they have an account:
+
+```sh
+npm run make-admin -- <username>
+# or, with Docker:
+docker exec titodocs node server/make-admin.ts <username>
+```
 
 ### Configuration
 
@@ -139,6 +154,9 @@ Set these environment variables to configure the server:
 | `TRUST_PROXY` | `false` | Set to `true` behind a reverse proxy. Rate limits then use the client address from `X-Forwarded-For`, and the same-origin check uses `X-Forwarded-Host`. |
 | `ALLOWED_ORIGINS` | (none) | Comma-separated extra origins that may change data and open live-editing connections. |
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
+| `SMTP_URL` | (none) | Mail server for password resets, such as `smtps://mail.example.com`, with a URL-encoded username and password before the host if it needs them. |
+| `MAIL_FROM` | (none) | Sender of those emails. Needed with `SMTP_URL`. |
+| `PUBLIC_URL` | (none) | The site's address for links in emails, such as `https://docs.example.com`. Needed with `SMTP_URL`. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
 
 ### AI providers
@@ -239,7 +257,6 @@ On every pull request, CI:
 **Collaboration**
 - An edit made at the very moment someone's access is lowered is not saved.
 - Selecting text in read-only files depends on internals of `prosemirror-view`.
-- There's no admin screen, and people can't reset a forgotten password themselves: the server admin resets it from the command line (see [Resetting a password](#resetting-a-password)).
 
 **Testing**
 - Tested in Chromium only: on desktop, and in a phone-sized window for workspaces.

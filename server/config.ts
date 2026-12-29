@@ -20,6 +20,15 @@ export interface Config {
   maxUploadBytes: number;
   sessionDays: number;
   ai: AiConfig;
+  /** Outgoing email, for password resets. Unset when SMTP is not configured. */
+  mail?: MailConfig;
+}
+
+export interface MailConfig {
+  smtpUrl: string;
+  from: string;
+  /** The site's address, for links in emails. Never taken from a request, whose Host header can be forged. */
+  publicUrl: string;
 }
 
 export interface AiKeyProvider {
@@ -91,6 +100,15 @@ export function loadAiConfig(): AiConfig {
   };
 }
 
+function mailConfig(): MailConfig | undefined {
+  const smtpUrl = env('SMTP_URL');
+  if (!smtpUrl) return undefined;
+  const from = env('MAIL_FROM');
+  const publicUrl = env('PUBLIC_URL');
+  if (!from || !publicUrl) throw new Error('SMTP_URL also needs MAIL_FROM and PUBLIC_URL.');
+  return { smtpUrl, from, publicUrl: trimSlash(publicUrl) };
+}
+
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const production = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
   return {
@@ -108,6 +126,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     maxUploadBytes: Number(process.env.MAX_UPLOAD_MB ?? 10) * 1024 * 1024,
     sessionDays: 30,
     ai: loadAiConfig(),
+    mail: mailConfig(),
     ...overrides,
   };
 }
