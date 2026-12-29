@@ -409,11 +409,18 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   };
 
   const restoreVersion = async (doc: Y.Doc, versionId: string) => {
+    const { restored, skipped } = await api.restoreVersionComponents(file.id, versionId);
     const content = richContent(doc);
     if (content) editor.commands.setContent(content);
     else editor.commands.clearContent();
-    const { skipped } = await api.restoreVersionComponents(file.id, versionId);
-    if (skipped) toast.show(`${skipped === 1 ? 'A component' : `${skipped} components`} you can't edit kept the current content.`);
+    const restoredText = restored ? `${restored} component${restored === 1 ? ' was' : 's were'} restored.` : '';
+    const skippedText = skipped === 1
+      ? 'A component was not restored because it is unavailable or read-only.'
+      : skipped
+        ? `${skipped} components were not restored because they are unavailable or read-only.`
+        : '';
+    const message = [restoredText, skippedText].filter(Boolean).join(' ');
+    if (message) toast.show(message, { kind: skipped ? 'error' : 'success' });
   };
 
   // Shortcuts that work anywhere on the page (the editor handles text formatting itself).

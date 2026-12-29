@@ -50,38 +50,78 @@ async function storeIndex(response) {
 async function navigate(request) {
   try {
     const response = await fetch(request);
-    if (isGatewayError(response)) return (await (await caches.open(APP)).match(INDEX)) ?? response;
-    if (response.ok && response.headers.get('content-type')?.includes('text/html')) await storeIndex(response.clone());
+    if (isGatewayError(response)) {
+      try {
+        return (await (await caches.open(APP)).match(INDEX)) ?? response;
+      } catch {
+        return response;
+      }
+    }
+    if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+      await storeIndex(response.clone()).catch(() => undefined);
+    }
     return response;
   } catch (error) {
-    const cached = await (await caches.open(APP)).match(INDEX);
-    if (cached) return cached;
+    try {
+      const cached = await (await caches.open(APP)).match(INDEX);
+      if (cached) return cached;
+    } catch {
+      // Preserve the original fetch failure if Cache Storage is unavailable.
+    }
     throw error;
   }
 }
 
 async function cacheFirst(request) {
-  const cache = await currentAppCache();
-  const cached = await matchApp(request);
-  if (cached) return cached;
+  try {
+    const cached = await matchApp(request);
+    if (cached) return cached;
+  } catch {
+    // Cache Storage is unavailable; continue with the network.
+  }
   const response = await fetch(request);
-  if (response.ok) await cache.put(request, response.clone());
+  if (response.ok) {
+    try {
+      const cache = await currentAppCache();
+      await cache.put(request, response.clone());
+    } catch {
+      // Cache population is best-effort.
+    }
+  }
   return response;
 }
 
 async function networkFirst(request, name) {
-  const cache = name === APP ? await currentAppCache() : await caches.open(name);
   try {
     const response = await fetch(request);
-    if (response.status === 200) await cache.put(request, response.clone());
+    if (response.status === 200) {
+      try {
+        const cache = name === APP ? await currentAppCache() : await caches.open(name);
+        await cache.put(request, response.clone());
+      } catch {
+        // Cache population is best-effort.
+      }
+    }
     if (isGatewayError(response)) {
-      const cached = name === APP ? await matchApp(request) : await cache.match(request);
-      if (cached) return cached;
+      try {
+        const match = name === APP
+          ? await matchApp(request)
+          : await (await caches.open(name)).match(request);
+        if (match) return match;
+      } catch {
+        // Preserve the gateway response when Cache Storage is unavailable.
+      }
     }
     return response;
   } catch (error) {
-    const cached = name === APP ? await matchApp(request) : await cache.match(request);
-    if (cached) return cached;
+    try {
+      const match = name === APP
+        ? await matchApp(request)
+        : await (await caches.open(name)).match(request);
+      if (match) return match;
+    } catch {
+      // Preserve the original fetch failure if Cache Storage is unavailable.
+    }
     throw error;
   }
 }

@@ -15,6 +15,7 @@ import {
 } from '../http.ts';
 import {
   createFile,
+  createVersion,
   escapeLike,
   getAclRoot,
   getFile,
@@ -138,11 +139,12 @@ export function fileRoutes(db: DB, collab: Collab): Router {
           `SELECT f.* FROM files f
            WHERE f.trashed_at IS NULL
              AND (f.title LIKE :like ESCAPE '\\' OR f.text_content LIKE :like ESCAPE '\\')
+             AND (:type IS NULL OR f.type = :type)
              AND ${reachable('f')}
              AND (f.type != 'component' OR EXISTS (${pagesWithComponent('f.id')}))
            ORDER BY f.updated_at DESC LIMIT 100`,
         )
-        .all({ like, uid: user.id }) as unknown as FileRow[];
+        .all({ like, uid: user.id, type: typeFilter }) as unknown as FileRow[];
       const results: SearchResult[] = [];
       for (const row of rows) {
         if (typeFilter && row.type !== typeFilter) continue;
@@ -515,21 +517,23 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     return rows.flatMap(({ component_id: id, title, state }) => {
       const component = getFile(db, id);
       const role = component && getRole(db, user.id, component);
-      return component && role && atLeast(role, 'editor') ? [{ component, role, title, state }] : [];
+      return component && role ? [{ component, role, title, state }] : [];
     });
   };
 
   router.get('/:id/versions/:versionId/components', (req, res) => {
     const { file, role, user } = load(req);
     requireAtLeast(role, 'editor', 'You need edit access to see version history.');
-    const components = versionComponents(file, String(req.params.versionId), user).map(
-      ({ component, title, state }): VersionComponent => ({
-        id: component.id,
-        type: component.component_type ?? 'rich',
-        title,
-        state: Buffer.from(state).toString('base64'),
-      }),
-    );
+    const components = versionComponents(file, String(req.params.versionId), user)
+      .filter(({ role: componentRole }) => atLeast(componentRole, 'editor'))
+      .map(
+        ({ component, title, state }): VersionComponent => ({
+          id: component.id,
+          type: component.component_type ?? 'rich',
+          title,
+          state: Buffer.from(state).toString('base64'),
+        }),
+      );
     res.json({ components });
   });
 
@@ -539,13 +543,36 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     requireAtLeast(role, 'editor', 'You need edit access to restore versions.');
     if (file.trashed_at) throw badRequest('Restore this file from the trash first.');
     requireWorkspaceNotTrashed(file);
+    const allEntries = versionComponents(file, String(req.params.versionId), user);
+    const entries = allEntries.filter(
+      ({ component, role: componentRole }) =>
+        !component.trashed_at && !getAclRoot(db, component)?.trashed_at && atLeast(componentRole, 'editor'),
+    );
+    const skipped = allEntries.length - entries.length;
+
+    if (entries.length) {
+      const emptyPage = new Y.Doc();
+      const pageState = collab.getState(file.id) ?? Y.encodeStateAsUpdate(emptyPage);
+      emptyPage.destroy();
+      transaction(db, () => {
+        const backupId = createVersion(db, file.id, pageState, {
+          name: 'Before restoring components',
+          userId: user.id,
+        });
+        const insert = db.prepare(
+          'INSERT INTO version_components (version_id, component_id, title, state) VALUES (?, ?, ?, ?)',
+        );
+        for (const { component } of entries) {
+          const emptyComponent = new Y.Doc();
+          const state = collab.getState(component.id) ?? Y.encodeStateAsUpdate(emptyComponent);
+          emptyComponent.destroy();
+          insert.run(backupId, component.id, component.title, state);
+        }
+      });
+    }
+
     let restored = 0;
-    let skipped = 0;
-    for (const { component, role: componentRole, state } of versionComponents(file, String(req.params.versionId), user)) {
-      if (component.trashed_at || getAclRoot(db, component)?.trashed_at || !atLeast(componentRole, 'editor')) {
-        skipped += 1;
-        continue;
-      }
+    for (const { component, state } of entries) {
       await collab.restoreComponent(component.id, state, toPublicUser(user));
       restored += 1;
     }

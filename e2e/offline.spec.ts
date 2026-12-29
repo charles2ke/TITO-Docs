@@ -108,6 +108,33 @@ test('a file that was never opened here says so, and signing out warns about uns
   await context.setOffline(false);
 });
 
+test('blocked localStorage does not prevent signing out or checking pending edits', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const page = await context.newPage();
+  const username = `offline-blocked-storage-${Date.now().toString(36)}`;
+  const registered = await page.request.post('/api/auth/register', {
+    data: { username, password: 'a-long-password', displayName: 'Offline Blocked Storage' },
+  });
+  expect(registered.status()).toBe(201);
+  const file = await createFile(page, { type: 'doc', title: 'Storage blocked' });
+  await page.goto(`/d/${file.id}`);
+  await waitForSync(page);
+
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      },
+    });
+  });
+
+  await page.getByRole('button', { name: /^Account:/ }).click();
+  await page.getByTestId('sign-out').click();
+  await expect(page).toHaveURL(/\/login$/);
+  await context.close();
+});
+
 test('signing out does not recreate a saved room backup while navigating away', async ({ browser }) => {
   const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   const page = await context.newPage();

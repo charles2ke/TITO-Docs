@@ -103,11 +103,38 @@ export async function forgetFile(id: string): Promise<void> {
 const RECENT_MS = 5000;
 const lastWordsKey = (user: string, room: string) => `titodocs-latest:${user}:${room}`;
 
-const lastWordsKeys = (user: string) => Object.keys(localStorage).filter((key) => key.startsWith(lastWordsKey(user, '')));
+const storageKeys = (prefix: string): string[] => {
+  try {
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+  } catch {
+    return [];
+  }
+};
+const lastWordsKeys = (user: string) => storageKeys(lastWordsKey(user, ''));
 
 function readLastWords(key: string): Uint8Array | null {
-  const stored = localStorage.getItem(key);
-  return stored ? Uint8Array.from(atob(stored), (char) => char.charCodeAt(0)) : null;
+  try {
+    const stored = localStorage.getItem(key);
+    return stored ? Uint8Array.from(atob(stored), (char) => char.charCodeAt(0)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setStorageKey(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage full or blocked; IndexedDB has the normal copy.
+  }
+}
+
+function removeStorageKey(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage disabled or blocked.
+  }
 }
 
 interface LastWordsKeeper {
@@ -136,7 +163,7 @@ function keepLastWords(
     try {
       const earlier = readLastWords(key);
       const update = Y.mergeUpdates([...(earlier ? [earlier] : []), ...recent.map((entry) => entry.update)]);
-      localStorage.setItem(key, btoa(Array.from(update, (byte) => String.fromCharCode(byte)).join('')));
+      setStorageKey(key, btoa(Array.from(update, (byte) => String.fromCharCode(byte)).join('')));
     } catch {
       // Storage is full or blocked; IndexedDB has most likely stored the changes anyway.
     }
@@ -152,7 +179,7 @@ function keepLastWords(
       pending = value;
       if (!value) {
         recent = [];
-        localStorage.removeItem(key);
+        removeStorageKey(key);
       }
     },
     stop,
@@ -208,7 +235,7 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
     Y.applyUpdate(doc, latest);
     record.pending = true;
     await write(key, record);
-    localStorage.removeItem(lastWords);
+    removeStorageKey(lastWords);
   }
   const keeper = keepLastWords(owner, lastWords, doc, persistence, !!record.pending);
   const stopWriting = trackWriter(owner, doc, async () => {
@@ -229,7 +256,7 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
     async forget() {
       forgotten = true;
       await stopWriting();
-      localStorage.removeItem(lastWords);
+      removeStorageKey(lastWords);
       await persistence.clearData();
       await remove(key);
       const path = `/files/${room.split(':')[0]}`;
@@ -265,7 +292,7 @@ export async function forgetAccount(): Promise<void> {
     await remove(key);
   }
   for (const key of await keys(`response:${owner}:`)) await remove(key);
-  for (const key of lastWordsKeys(owner)) localStorage.removeItem(key);
+  for (const key of lastWordsKeys(owner)) removeStorageKey(key);
   await remove(ACCOUNT);
   if ('caches' in window) await caches.delete('titodocs-images');
 }

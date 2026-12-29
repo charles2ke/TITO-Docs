@@ -622,17 +622,29 @@ function applyLateChanges(mover: Mover, { structs, deleted }: LateChanges, befor
       } else if (item.content instanceof Y.ContentString) {
         let { index } = place;
         if (!budget.take(item.length - offset)) return;
-        for (let unit = offset; unit < item.length; unit++) {
+        const attributes = format?.attributes ?? attributesAt(place.type, place.index);
+        let unit = offset;
+        while (unit < item.length) {
           const id = Y.createID(item.id.client, item.id.clock + unit);
-          // One character at a time, except that surrogate pairs have to stay together.
-          const pair = /[\uD800-\uDBFF]/.test(item.content.str[unit]!) && unit + 1 < item.length;
-          const text = item.content.str.slice(unit, unit + (pair ? 2 : 1));
-          if (!Y.isDeleted(deleted, id)) {
-            const added = mover.insertText(place.type, index, text, format?.attributes ?? attributesAt(place.type, place.index));
-            if (added) mover.addRuns(anchor.key, [[id.client, id.clock, added.client, added.clock, text.length]]);
-            index += text.length;
+          if (Y.isDeleted(deleted, id)) {
+            unit++;
+            continue;
           }
-          if (pair) unit++;
+          const start = unit;
+          while (unit < item.length && !Y.isDeleted(deleted, Y.createID(item.id.client, item.id.clock + unit))) unit++;
+          let text = item.content.str.slice(start, unit);
+          // Match Yjs's replacement of a surrogate pair split by a deletion or an already-integrated prefix.
+          if (start > 0 && /[\uD800-\uDBFF]/.test(item.content.str[start - 1]!) && /[\uDC00-\uDFFF]/.test(text[0]!)) {
+            text = `\uFFFD${text.slice(1)}`;
+          }
+          if (unit < item.length && /[\uD800-\uDBFF]/.test(text[text.length - 1]!) && /[\uDC00-\uDFFF]/.test(item.content.str[unit]!)) {
+            text = `${text.slice(0, -1)}\uFFFD`;
+          }
+          const added = mover.insertText(place.type, index, text, attributes);
+          if (added) {
+            mover.addRuns(anchor.key, [[item.id.client, item.id.clock + start, added.client, added.clock, text.length]]);
+          }
+          index += text.length;
         }
       } else {
         const type = typeOf(item);

@@ -96,6 +96,41 @@ describe('moved blocks', () => {
     assert.equal(converged(server, mover, writer), p('two') + p('oneab<bold>c</bold>'));
   });
 
+  it('carry a late paste of 300 characters through the move', () => {
+    const { server, mover, writer } = setup('one', 'two');
+    const updates: Uint8Array[] = [];
+    writer.on('update', (update: Uint8Array) => updates.push(update));
+    textOf(writer, 0, 0).insert(3, '😀'.repeat(150));
+    moveBlock(body(mover), 0, body(mover), 2, null);
+    server.sync(mover);
+    for (const update of updates) {
+      server.late = readLateChanges(server.doc, update);
+      Y.applyUpdate(server.doc, update, 'client');
+    }
+    assert.equal(converged(server, mover, writer), p('two') + p(`one${'😀'.repeat(150)}`));
+  });
+
+  it('carry only surviving late paste spans, including split surrogate pairs', () => {
+    for (const [index, length, expected] of [
+      [6, 4, 'oneA😀DEF'],
+      [4, 1, 'oneA�BC🚀DEF'],
+      [5, 1, 'oneA�BC🚀DEF'],
+    ] as const) {
+      const { server, mover, writer } = setup('one', 'two');
+      const updates: Uint8Array[] = [];
+      writer.on('update', (update: Uint8Array) => updates.push(update));
+      textOf(writer, 0, 0).insert(3, 'A😀BC🚀DEF');
+      textOf(writer, 0, 0).delete(index, length);
+      assert.equal(textOf(writer, 0, 0).toString(), expected);
+      moveBlock(body(mover), 0, body(mover), 2, null);
+      server.sync(mover);
+      const update = Y.mergeUpdates(updates);
+      server.late = readLateChanges(server.doc, update);
+      Y.applyUpdate(server.doc, update, 'client');
+      assert.equal(converged(server, mover, writer), p('two') + p(expected));
+    }
+  });
+
   it('do not bring back text that either person deleted', () => {
     const { server, mover, writer } = setup('one two three', 'x');
     textOf(writer, 0, 0).delete(3, 4);

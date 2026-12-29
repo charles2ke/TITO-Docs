@@ -73,6 +73,8 @@ describe('Loop components', () => {
     assert.equal(found.id, tasks);
     assert.match(found.snippet, /Book the zeppelin/);
     assert.deepEqual(found.page, { id: page, type: 'page', title: 'Plan', workspaceId: workspace });
+    assert.equal((await alice.get('/api/files?q=zeppelin&type=component')).data.files.length, 1);
+    assert.equal((await alice.get('/api/files?q=zeppelin&type=doc')).data.files.length, 0);
     assert.equal((await search(alice, 'grace hopper')).length, 1);
     assert.equal((await search(alice, 'ada lovelace')).length, 1);
     assert.equal((await search(alice, 'katherine johnson')).length, 1);
@@ -121,6 +123,30 @@ describe('Loop components', () => {
     assert.equal((await bob.post(`/api/files/${page}/versions/${version.id}/restore-components`)).status, 404);
   });
 
+  it('applies type filtering before the search result limit', async () => {
+    const boundaryPage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Boundary page' });
+    const boundaryComponent = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Boundary match',
+    });
+    const onPage = await embed(alice, boundaryPage, boundaryComponent);
+    for (let i = 0; i < 101; i++) {
+      await create(alice, { type: 'doc', workspaceId: workspace, title: `Boundary match ${i}` });
+    }
+    await waitFor(async () =>
+      server.db.prepare('SELECT 1 FROM page_components WHERE page_id = ? AND component_id = ?')
+        .get(boundaryPage, boundaryComponent) !== undefined,
+    10_000);
+    assert.equal((await alice.get('/api/files?q=Boundary&type=component')).data.files.length, 1);
+    onPage.document.getXmlFragment(RICH_FIELD).delete(0, 1);
+    await waitFor(async () =>
+      (await alice.get('/api/files?q=Boundary&type=component')).data.files.length === 0,
+    10_000);
+    onPage.destroy();
+  });
+
   it('save and restore components that were empty and unopened', async () => {
     const blankPage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Blank page' });
     const blank = await create(alice, {
@@ -147,6 +173,49 @@ describe('Loop components', () => {
     onPage.destroy();
   });
 
+  it('backs up a historical component when restoring it after it leaves the page', async () => {
+    const historicalPage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Historical page' });
+    const historicalTasks = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Historical tasks',
+    });
+    const onPage = await embed(alice, historicalPage, historicalTasks);
+    const component = connect(server, alice, historicalTasks);
+    await component.synced;
+    component.document.getArray(ITEMS_FIELD).push([task('Before')]);
+    await waitFor(() => liveTasks(historicalTasks)[0] === 'Before');
+
+    const version = (await alice.post(`/api/files/${historicalPage}/versions`, { name: 'Historical before' })).data.version;
+    onPage.document.getXmlFragment(RICH_FIELD).delete(0, 1);
+    await waitFor(async () => {
+      const found = await search(alice, 'Before');
+      return found.length === 0;
+    });
+    component.document.getArray(ITEMS_FIELD).push([task('After')]);
+    await waitFor(() => liveTasks(historicalTasks).includes('After'));
+
+    assert.deepEqual(
+      (await alice.post(`/api/files/${historicalPage}/versions/${version.id}/restore-components`)).data,
+      { restored: 1, skipped: 0 },
+    );
+    const backup = (await alice.get(`/api/files/${historicalPage}/versions`)).data.versions.find(
+      (entry: { name: string | null }) => entry.name === 'Before restoring components',
+    );
+    assert.ok(backup);
+    const backupComponents = (await alice.get(`/api/files/${historicalPage}/versions/${backup.id}/components`)).data.components;
+    assert.deepEqual(backupComponents.map((entry: { id: string }) => entry.id), [historicalTasks]);
+    const saved = new Y.Doc();
+    Y.applyUpdate(saved, Buffer.from(backupComponents[0].state, 'base64'));
+    assert.equal(
+      String(saved.getArray<Y.Map<unknown>>(ITEMS_FIELD).get(saved.getArray(ITEMS_FIELD).length - 1)?.get('text')),
+      'After',
+    );
+    component.destroy();
+    onPage.destroy();
+  });
+
   it('keep private components private in the history of a shared page', async () => {
     const secret = await create(alice, { type: 'component', componentType: 'tasks', title: 'Private' });
     const component = connect(server, alice, secret);
@@ -167,7 +236,7 @@ describe('Loop components', () => {
     // Someone who may only look at a component cannot roll it back.
     await alice.post(`/api/files/${secret}/members`, { username: 'bob', role: 'viewer' });
     assert.deepEqual(await ids(bob), [tasks]);
-    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 0 });
+    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 1 });
     component.destroy();
     onPage.destroy();
   });

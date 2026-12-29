@@ -1,7 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import type { Config } from '../config.ts';
 import type { Collab } from '../collab.ts';
-import type { DB } from '../db.ts';
+import { transaction, type DB } from '../db.ts';
 import {
   HttpError,
   RateLimiter,
@@ -12,20 +12,25 @@ import {
   optionalString,
   requireAuth,
   requireString,
+  sessionFromCookieHeader,
   startSession,
 } from '../http.ts';
 import { createMailer } from '../mail.ts';
 import { createUser, getUserById, getUserByUsername, toCurrentUser, type UserRow } from '../models.ts';
 import { completePasswordReset, createPasswordReset, endUserSessions, findPasswordReset } from '../password-reset.ts';
-import { hashPassword, hashToken, randomColor, verifyPassword } from '../security.ts';
-import { parseCookies, SESSION_COOKIE } from '../http.ts';
+import { hashPassword, randomColor, verifyPassword } from '../security.ts';
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const EMAIL_PATTERN = /^[^\s@<>",;:]+@[^\s@<>",;:]+$/;
 const EMAIL_LINK_MS = 60 * 60 * 1000;
 
-export function authRoutes(db: DB, config: Config, collab: Collab): Router {
+export function authRoutes(
+  db: DB,
+  config: Config,
+  collab: Collab,
+  credentials = { verifyPassword, hashPassword },
+): Router {
   const router = Router();
   const loginLimiter = new RateLimiter(10, 15 * 60 * 1000);
   const loginAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
@@ -47,6 +52,12 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
   };
   const emailPasswordRateLimit = verificationRateLimit(emailPasswordLimiter, emailPasswordAddressLimiter);
   const changePasswordRateLimit = verificationRateLimit(changePasswordLimiter, changePasswordAddressLimiter);
+  const revalidate = (cookie: string | undefined, user: UserRow): string => {
+    const session = sessionFromCookieHeader(db, cookie);
+    if (!session || session.user.id !== user.id) throw new HttpError(401, 'Please sign in.');
+    if (session.user.password_hash !== user.password_hash) throw new HttpError(401, 'Current password is incorrect.');
+    return session.tokenHash;
+  };
 
   router.get('/config', (_req, res) => {
     res.json({
@@ -137,11 +148,17 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
       const email = optionalString(req.body?.email, 'Email', 254) ?? null;
       if (email && !EMAIL_PATTERN.test(email)) throw badRequest('That does not look like an email address.');
       const password = requireString(req.body?.password, 'Current password', { max: 200, trim: false });
-      if (!(await verifyPassword(password, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      if (!(await credentials.verifyPassword(password, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      const updated = transaction(db, () => {
+        revalidate(req.headers.cookie, user);
+        const result = db.prepare('UPDATE users SET email = ? WHERE id = ? AND password_hash = ? AND disabled_at IS NULL')
+          .run(email, user.id, user.password_hash);
+        if (!result.changes) throw new HttpError(401, 'Current password is incorrect.');
+        db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+        return getUserById(db, user.id)!;
+      });
       emailPasswordLimiter.reset(user.id);
-      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, user.id);
-      db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
-      res.json({ user: toCurrentUser(getUserById(db, user.id)!) });
+      res.json({ user: toCurrentUser(updated) });
     },
   );
 
@@ -189,17 +206,19 @@ export function authRoutes(db: DB, config: Config, collab: Collab): Router {
       const user = currentUser(req);
       const current = requireString(req.body?.currentPassword, 'Current password', { max: 200, trim: false });
       const next = requireString(req.body?.newPassword, 'New password', { min: 8, max: 200, trim: false });
-      if (!(await verifyPassword(current, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      if (!(await credentials.verifyPassword(current, user.password_hash))) throw new HttpError(401, 'Current password is incorrect.');
+      const passwordHash = await credentials.hashPassword(next);
+      const revoked = transaction(db, () => {
+        const tokenHash = revalidate(req.headers.cookie, user);
+        const result = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ? AND disabled_at IS NULL')
+          .run(passwordHash, user.id, user.password_hash);
+        if (!result.changes) throw new HttpError(401, 'Current password is incorrect.');
+        db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+        return db
+          .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? RETURNING token_hash')
+          .all(user.id, tokenHash) as { token_hash: string }[];
+      });
       changePasswordLimiter.reset(user.id);
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(next), user.id);
-      db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
-      // Sign out every other session.
-      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-      const tokenHash = token ? hashToken(token) : '';
-      const revoked = db
-        .prepare('SELECT token_hash FROM sessions WHERE user_id = ? AND token_hash != ?')
-        .all(user.id, tokenHash) as { token_hash: string }[];
-      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, tokenHash);
       collab.closeSessions(revoked.map((session) => session.token_hash));
       res.json({ ok: true });
     },
