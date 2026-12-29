@@ -6,7 +6,35 @@ import { Client, startTestServer, type TestServer } from './helpers.ts';
 let server: TestServer;
 
 before(async () => {
-  server = await startTestServer();
+  server = await startTestServer(undefined, { trustProxy: true, maxUploadBytes: 1024 });
+});
+
+it('limits authenticated upload attempts per user and address before reading the body', async () => {
+  const [first, second, third, fourth] = await Promise.all(
+    ['upload-limit-one', 'upload-limit-two', 'upload-limit-three', 'upload-limit-four']
+      .map((name) => Client.register(server.url, name)),
+  );
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
+  const address = '192.0.2.1';
+  const upload = (client: Client, ip: string, body: Buffer = Buffer.alloc(0)) =>
+    client.request('POST', '/api/uploads', body, { 'x-forwarded-for': ip, 'content-type': 'image/png' });
+  const unauthenticated = new Client(server.url);
+  assert.equal((await upload(unauthenticated, address)).status, 401);
+
+  assert.equal((await upload(first, address, png)).status, 201);
+  for (let i = 1; i < 60; i++) assert.equal((await upload(first, address)).status, 400);
+  const userBlocked = await upload(first, '192.0.2.2', Buffer.alloc(2048));
+  assert.equal(userBlocked.status, 429);
+  assert.equal(userBlocked.data.error, 'Too many uploads. Try again later.');
+
+  for (const client of [second, third]) {
+    for (let i = 0; i < 60; i++) assert.equal((await upload(client, address)).status, 400);
+  }
+  const addressBlocked = await upload(fourth, address, Buffer.alloc(2048));
+  assert.equal(addressBlocked.status, 429);
+  assert.equal(addressBlocked.data.error, 'Too many uploads. Try again later.');
+  assert.equal((await upload(fourth, '192.0.2.3', png)).status, 201);
+  assert.equal((server.db.prepare('SELECT COUNT(*) AS count FROM uploads').get() as { count: number }).count, 2);
 });
 
 after(async () => {

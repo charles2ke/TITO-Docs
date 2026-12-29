@@ -198,6 +198,7 @@ data available to that account.
 - 10 sign-in attempts per user and address every 15 minutes.
 - 30 sign-in attempts per address every 15 minutes, across all users.
 - 20 sign-ups per address per hour.
+- 60 authenticated upload attempts per user and 180 per address per hour, including rejected uploads.
 - `AI_REQUESTS_PER_HOUR` AI requests per user (100 by default).
 
 **Behind a reverse proxy:**

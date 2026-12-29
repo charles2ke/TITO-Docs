@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import type { DB } from '../db.ts';
-import { HttpError, authenticate, badRequest, currentUser, notFound, requireAuth } from '../http.ts';
+import { HttpError, RateLimiter, authenticate, badRequest, currentUser, notFound, requireAuth } from '../http.ts';
 import { searchUsers } from '../models.ts';
 import { newId } from '../security.ts';
 
@@ -34,9 +34,17 @@ export function uploadRoutes(db: DB, config: Config): { api: Router; files: Rout
   mkdirSync(directory, { recursive: true });
 
   const api = Router();
+  const userLimiter = new RateLimiter(60, 60 * 60 * 1000);
+  const addressLimiter = new RateLimiter(180, 60 * 60 * 1000);
   api.post(
     '/',
     requireAuth,
+    (req, _res, next) => {
+      const userAllowed = userLimiter.take(currentUser(req).id);
+      const addressAllowed = addressLimiter.take(req.ip ?? 'unknown');
+      if (!userAllowed || !addressAllowed) return next(new HttpError(429, 'Too many uploads. Try again later.'));
+      next();
+    },
     express.raw({ type: () => true, limit: config.maxUploadBytes }),
     authenticate(db),
     requireAuth,
