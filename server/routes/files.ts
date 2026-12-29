@@ -1,5 +1,6 @@
 import { Router, type Request } from 'express';
 import * as Y from 'yjs';
+import { savePageVersion } from '../components.ts';
 import type { Collab } from '../collab.ts';
 import { transaction, type DB } from '../db.ts';
 import {
@@ -14,7 +15,6 @@ import {
 } from '../http.ts';
 import {
   createFile,
-  createVersion,
   escapeLike,
   getAclRoot,
   getFile,
@@ -46,6 +46,7 @@ import {
   type Role,
   type SearchResult,
   type SharingInfo,
+  type VersionComponent,
 } from '../../shared/types.ts';
 
 const CREATABLE: readonly FileType[] = ['doc', 'code', 'workspace', 'page', 'component'];
@@ -58,6 +59,19 @@ const DEFAULT_TITLES: Record<FileType, string> = {
   page: 'Untitled page',
   component: 'Loop component',
 };
+
+/** SQL condition: the file `alias` was shared with, or opened by link by, the user `:uid` (or is theirs). */
+const reachable = (alias: string): string => `EXISTS (
+  SELECT 1 FROM files r
+  LEFT JOIN file_members m ON m.file_id = r.id AND m.user_id = :uid
+  LEFT JOIN file_visits v ON v.file_id = r.id AND v.user_id = :uid
+  WHERE r.id = COALESCE(${alias}.workspace_id, ${alias}.id) AND r.trashed_at IS NULL
+    AND (r.owner_id = :uid OR m.role IS NOT NULL OR (r.link_access != 'none' AND v.visited_at IS NOT NULL)))`;
+
+/** SQL query: pages the user can reach that show the component `component`. */
+const pagesWithComponent = (component: string): string => `
+  SELECT p.* FROM page_components pc JOIN files p ON p.id = pc.page_id
+  WHERE pc.component_id = ${component} AND p.trashed_at IS NULL AND ${reachable('p')}`;
 
 interface Loaded {
   file: FileRow;
@@ -122,14 +136,10 @@ export function fileRoutes(db: DB, collab: Collab): Router {
       const rows = db
         .prepare(
           `SELECT f.* FROM files f
-           WHERE f.trashed_at IS NULL AND f.type IN ('doc', 'code', 'workspace', 'page')
+           WHERE f.trashed_at IS NULL
              AND (f.title LIKE :like ESCAPE '\\' OR f.text_content LIKE :like ESCAPE '\\')
-             AND EXISTS (
-               SELECT 1 FROM files r
-               LEFT JOIN file_members m ON m.file_id = r.id AND m.user_id = :uid
-               LEFT JOIN file_visits v ON v.file_id = r.id AND v.user_id = :uid
-               WHERE r.id = COALESCE(f.workspace_id, f.id) AND r.trashed_at IS NULL
-                 AND (r.owner_id = :uid OR m.role IS NOT NULL OR (r.link_access != 'none' AND v.visited_at IS NOT NULL)))
+             AND ${reachable('f')}
+             AND (f.type != 'component' OR EXISTS (${pagesWithComponent('f.id')}))
            ORDER BY f.updated_at DESC LIMIT 100`,
         )
         .all({ like, uid: user.id }) as unknown as FileRow[];
@@ -137,7 +147,14 @@ export function fileRoutes(db: DB, collab: Collab): Router {
       for (const row of rows) {
         if (typeFilter && row.type !== typeFilter) continue;
         const fileMeta = meta(row, user);
-        if (fileMeta) results.push({ ...fileMeta, snippet: snippet(row.text_content, query) });
+        if (!fileMeta) continue;
+        const result: SearchResult = { ...fileMeta, snippet: snippet(row.text_content, query) };
+        if (row.type === 'component') {
+          const page = db.prepare(`${pagesWithComponent(':id')} ORDER BY p.updated_at DESC LIMIT 1`)
+            .get({ id: row.id, uid: user.id }) as unknown as FileRow;
+          result.page = { id: page.id, type: page.type, title: page.title, workspaceId: page.workspace_id };
+        }
+        results.push(result);
       }
       res.json({ files: results });
       return;
@@ -470,8 +487,10 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     const { file, role, user } = load(req);
     requireAtLeast(role, 'editor', 'You need edit access to save versions.');
     const name = optionalString(req.body?.name, 'Name', 120) ?? null;
-    const state = collab.getState(file.id) ?? Y.encodeStateAsUpdate(new Y.Doc());
-    const id = createVersion(db, file.id, state, { name, userId: user.id });
+    const doc = new Y.Doc();
+    const state = collab.getState(file.id);
+    if (state) Y.applyUpdate(doc, state);
+    const id = transaction(db, () => savePageVersion(db, file.id, doc, collab.getState, { name, userId: user.id }));
     res.status(201).json({ version: listVersions(db, file.id).find((version) => version.id === id) });
   });
 
@@ -483,6 +502,54 @@ export function fileRoutes(db: DB, collab: Collab): Router {
       .get(String(req.params.versionId), file.id) as { state: Uint8Array } | undefined;
     if (!row) throw notFound('Version not found.');
     res.type('application/octet-stream').send(Buffer.from(row.state));
+  });
+
+  /** The components saved with a page's version that the person can open (a page may show components of other people). */
+  const versionComponents = (file: FileRow, versionId: string, user: UserRow) => {
+    const rows = db
+      .prepare(
+        `SELECT c.component_id, c.title, c.state FROM version_components c JOIN versions v ON v.id = c.version_id
+         WHERE v.id = ? AND v.file_id = ?`,
+      )
+      .all(versionId, file.id) as { component_id: string; title: string; state: Uint8Array }[];
+    return rows.flatMap(({ component_id: id, title, state }) => {
+      const component = getFile(db, id);
+      const role = component && getRole(db, user.id, component);
+      return component && role ? [{ component, role, title, state }] : [];
+    });
+  };
+
+  router.get('/:id/versions/:versionId/components', (req, res) => {
+    const { file, role, user } = load(req);
+    requireAtLeast(role, 'editor', 'You need edit access to see version history.');
+    const components = versionComponents(file, String(req.params.versionId), user).map(
+      ({ component, title, state }): VersionComponent => ({
+        id: component.id,
+        type: component.component_type ?? 'rich',
+        title,
+        state: Buffer.from(state).toString('base64'),
+      }),
+    );
+    res.json({ components });
+  });
+
+  /** Puts the components of a page back to how they were in a version. The page's own text is restored by the editor. */
+  router.post('/:id/versions/:versionId/restore-components', async (req, res) => {
+    const { file, role, user } = load(req);
+    requireAtLeast(role, 'editor', 'You need edit access to restore versions.');
+    if (file.trashed_at) throw badRequest('Restore this file from the trash first.');
+    requireWorkspaceNotTrashed(file);
+    let restored = 0;
+    let skipped = 0;
+    for (const { component, role: componentRole, state } of versionComponents(file, String(req.params.versionId), user)) {
+      if (component.trashed_at || getAclRoot(db, component)?.trashed_at || !atLeast(componentRole, 'editor')) {
+        skipped += 1;
+        continue;
+      }
+      await collab.restoreComponent(component.id, state, toPublicUser(user));
+      restored += 1;
+    }
+    res.json({ restored, skipped });
   });
 
   router.patch('/:id/versions/:versionId', (req, res) => {

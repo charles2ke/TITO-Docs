@@ -32,6 +32,8 @@ export const CODE_FIELD = 'content';
 export const META_FIELD = 'meta';
 /** Yjs array holding structured Loop component items. */
 export const ITEMS_FIELD = 'items';
+/** Yjs array holding the columns of a database component. */
+export const FIELDS_FIELD = 'fields';
 /** Yjs map holding comment threads (in the `<fileId>:comments` document). */
 export const THREADS_FIELD = 'threads';
 
@@ -110,6 +112,17 @@ export interface VersionMeta {
 
 export interface SearchResult extends FileMeta {
   snippet: string | null;
+  /** For a component: a page that shows it. */
+  page?: Pick<FileMeta, 'id' | 'type' | 'title' | 'workspaceId'>;
+}
+
+/** A Loop component's content as saved with a version of a page. */
+export interface VersionComponent {
+  id: string;
+  type: ComponentType;
+  title: string;
+  /** Yjs state, base64 encoded. */
+  state: string;
 }
 
 /** Stateless messages broadcast by the server over a collaboration document. */

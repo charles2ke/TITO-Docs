@@ -4,11 +4,11 @@ import { Hocuspocus, type Connection, type ConnectionConfiguration, type WebSock
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { commentsUpdateAllowed } from './comments.ts';
+import { restoreComponent, savePageVersion, trackPageComponents } from './components.ts';
 import type { Config } from './config.ts';
 import { transaction, type DB } from './db.ts';
 import { isAllowedOrigin, sessionFromCookieHeader } from './http.ts';
 import {
-  createVersion,
   getAclRoot,
   getFile,
   getRole,
@@ -66,6 +66,8 @@ export interface Collab {
   hocuspocus: Hocuspocus<CollabContext>;
   /** Latest state of a collaboration document (live in-memory state when loaded). */
   getState(name: string): Uint8Array | null;
+  /** Puts a component's content back to a saved state, for everyone who has it open too. */
+  restoreComponent(fileId: string, state: Uint8Array, user: PublicUser): Promise<void>;
   broadcast(fileId: string, message: StatelessMessage): void;
   /** Disconnects every client from a file's documents (after deletion or trashing). */
   closeFile(fileId: string): void;
@@ -89,7 +91,20 @@ export function createCollab(db: DB, config: Config): Collab {
    * when it creates the connection, and checked again once it has connected.
    */
   const pending = new Set<PendingConnection>();
-  const hocuspocus = new Hocuspocus<CollabContext>({
+  const getState = (name: string): Uint8Array | null => {
+    const live = hocuspocus.documents.get(name);
+    return live ? Y.encodeStateAsUpdate(live) : (getStoredState(db, name) ?? null);
+  };
+
+  /** Saves an automatic version unless the last version is recent. */
+  const autoVersion = (fileId: string, load: () => Y.Doc, userId: string | null): void => {
+    const last = db.prepare('SELECT MAX(created_at) AS at FROM versions WHERE file_id = ?').get(fileId) as { at: number | null };
+    if (last.at !== null && Date.now() - last.at < AUTO_VERSION_INTERVAL_MS) return;
+    savePageVersion(db, fileId, load(), getState, { auto: true, userId });
+    pruneAutoVersions(db, fileId);
+  };
+
+  const hocuspocus: Hocuspocus<CollabContext> = new Hocuspocus<CollabContext>({
     name: 'titodocs',
     quiet: true,
     debounce: 1500,
@@ -163,12 +178,26 @@ export function createCollab(db: DB, config: Config): Collab {
           extractText(document, file.type),
           file.id,
         );
-        const last = db.prepare('SELECT MAX(created_at) AS at FROM versions WHERE file_id = ?').get(file.id) as {
-          at: number | null;
-        };
-        if (last.at === null || now - last.at >= AUTO_VERSION_INTERVAL_MS) {
-          createVersion(db, file.id, state, { auto: true, userId });
-          pruneAutoVersions(db, file.id);
+        if (file.type === 'page') trackPageComponents(db, file.id, document);
+        autoVersion(file.id, () => document, userId);
+        if (file.type !== 'component') return;
+        // A page's history covers its components, so changing one of them counts as changing the page.
+        const pages = db
+          .prepare(
+            `SELECT p.id FROM page_components c JOIN files p ON p.id = c.page_id WHERE c.component_id = ? AND p.trashed_at IS NULL`,
+          )
+          .all(file.id) as { id: string }[];
+        for (const page of pages) {
+          autoVersion(
+            page.id,
+            () => {
+              const doc = new Y.Doc();
+              const pageState = getState(page.id);
+              if (pageState) Y.applyUpdate(doc, pageState);
+              return doc;
+            },
+            userId,
+          );
         }
       });
     },
@@ -205,10 +234,12 @@ export function createCollab(db: DB, config: Config): Collab {
   return {
     hocuspocus,
 
-    getState(name) {
-      const live = hocuspocus.documents.get(name);
-      if (live) return Y.encodeStateAsUpdate(live);
-      return getStoredState(db, name) ?? null;
+    getState,
+
+    async restoreComponent(fileId, state, user) {
+      const connection = await hocuspocus.openDirectConnection(fileId, { user, sessionHash: '' });
+      await connection.transact((document) => restoreComponent(document, state));
+      await connection.disconnect();
     },
 
     broadcast(fileId, message) {

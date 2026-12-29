@@ -158,7 +158,7 @@ describe('upgrading', () => {
   it('keeps accounts from before the admin screen', () => {
     const dir = mkdtempSync(join(tmpdir(), 'titodocs-upgrade-'));
     const old = new DatabaseSync(join(dir, 'titodocs.db'));
-    old.exec(MIGRATIONS[0]);
+    old.exec(MIGRATIONS[0] as string);
     old.exec(`
       PRAGMA user_version = 1;
       INSERT INTO users (id, username, display_name, password_hash, color, created_at) VALUES ('u', 'old', 'Old', 'x', '#000000', 1);

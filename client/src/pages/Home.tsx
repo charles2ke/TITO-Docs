@@ -173,6 +173,9 @@ export function Home() {
         },
       ];
     }
+    if (file.type === 'component') {
+      return [{ label: 'Open in new tab', icon: <ExternalLink size={16} />, onSelect: () => window.open(fileUrl(file), '_blank', 'noopener') }];
+    }
     const editable = file.role === 'owner' || file.role === 'editor';
     return [
       { label: 'Open in new tab', icon: <ExternalLink size={16} />, onSelect: () => window.open(fileUrl(file), '_blank', 'noopener') },
@@ -364,6 +367,7 @@ export function Home() {
                 <option value="code">Code files</option>
                 <option value="workspace">Workspaces</option>
                 {query && <option value="page">Pages</option>}
+                {query && <option value="component">Loop components</option>}
               </select>
             </div>
             {view === 'trash' && !query && (
@@ -397,7 +401,7 @@ export function Home() {
                             <span>{file.title}</span>
                           </span>
                         ) : (
-                          <Link to={fileUrl(file)} className="file-name">
+                          <Link to={fileUrl('page' in file && file.page ? file.page : file)} className="file-name">
                             <FileTypeIcon type={file.type} icon={file.icon} />
                             <span>
                               {file.title}
@@ -407,7 +411,10 @@ export function Home() {
                             {file.linkAccess !== 'none' && <Users size={14} className="muted" aria-label="Shared by link" />}
                           </Link>
                         )}
-                        <span className="type-label">{TYPE_LABELS[file.type]}</span>
+                        <span className="type-label">
+                          {TYPE_LABELS[file.type]}
+                          {'page' in file && file.page && ` in ${file.page.title}`}
+                        </span>
                       </td>
                       <td className="col-owner">{file.ownerId === user.id ? 'me' : file.ownerName}</td>
                       <td className="col-date">

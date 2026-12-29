@@ -13,6 +13,7 @@ import type {
   PublicUser,
   SearchResult,
   SharingInfo,
+  VersionComponent,
   VersionMeta,
 } from '@shared/types';
 
@@ -118,6 +119,10 @@ export const api = {
   saveVersion: (id: string, name?: string) => request<{ version: VersionMeta }>('POST', `/files/${id}/versions`, { name }),
   renameVersion: (id: string, versionId: string, name: string | null) =>
     request<{ versions: VersionMeta[] }>('PATCH', `/files/${id}/versions/${versionId}`, { name }),
+  versionComponents: (id: string, versionId: string) =>
+    request<{ components: VersionComponent[] }>('GET', `/files/${id}/versions/${versionId}/components`),
+  restoreVersionComponents: (id: string, versionId: string) =>
+    request<{ restored: number; skipped: number }>('POST', `/files/${id}/versions/${versionId}/restore-components`),
   async versionState(id: string, versionId: string): Promise<Uint8Array> {
     const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin' });
     if (!response.ok) throw new ApiError(response.status, 'Could not load this version.');

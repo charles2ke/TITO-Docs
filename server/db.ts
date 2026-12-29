@@ -1,11 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import * as Y from 'yjs';
+import { trackPageComponents } from './components.ts';
+import { extractText } from './text.ts';
+import type { FileType } from '../shared/types.ts';
 
 export type DB = DatabaseSync;
 
 // Each entry upgrades the schema by one version (tracked with PRAGMA user_version).
-export const MIGRATIONS: string[] = [
+export const MIGRATIONS: (string | ((db: DB) => void))[] = [
   `
   CREATE TABLE users (
     id TEXT PRIMARY KEY,
@@ -114,6 +118,39 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX password_resets_user ON password_resets(user_id);
   `,
+  (db) => {
+    db.exec(`
+      -- Which Loop components each page shows, as of the last time the page was saved.
+      CREATE TABLE page_components (
+        page_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        component_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        PRIMARY KEY (page_id, component_id)
+      );
+      CREATE INDEX page_components_component ON page_components(component_id);
+
+      -- The content of a page's components when a version of the page was saved.
+      CREATE TABLE version_components (
+        version_id TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        component_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        state BLOB NOT NULL,
+        PRIMARY KEY (version_id, component_id)
+      );
+      CREATE INDEX version_components_component ON version_components(component_id);
+    `);
+    const rows = db
+      .prepare(
+        `SELECT f.id, f.type, y.state FROM files f JOIN ydocs y ON y.name = f.id WHERE f.type IN ('page', 'component')`,
+      )
+      .all() as { id: string; type: FileType; state: Uint8Array }[];
+    for (const row of rows) {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, row.state);
+      if (row.type === 'page') trackPageComponents(db, row.id, doc);
+      else db.prepare('UPDATE files SET text_content = ? WHERE id = ?').run(extractText(doc, row.type), row.id);
+      doc.destroy();
+    }
+  },
 ];
 
 export function openDatabase(dataDir: string): DB {
@@ -133,7 +170,9 @@ function migrate(db: DB): void {
   const { user_version: current } = db.prepare('PRAGMA user_version').get() as { user_version: number };
   for (let version = current; version < MIGRATIONS.length; version++) {
     transaction(db, () => {
-      db.exec(MIGRATIONS[version]);
+      const migration = MIGRATIONS[version];
+      if (typeof migration === 'string') db.exec(migration);
+      else migration(db);
       db.exec(`PRAGMA user_version = ${version + 1}`);
     });
   }

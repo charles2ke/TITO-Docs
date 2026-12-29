@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import * as Y from 'yjs';
+import { ITEMS_FIELD, RICH_FIELD } from '../../shared/types.ts';
+import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
+
+let server: TestServer;
+let alice: Client;
+let bob: Client;
+let workspace: string;
+let page: string;
+let tasks: string;
+
+const create = async (client: Client, body: object): Promise<string> => (await client.post('/api/files', body)).data.file.id;
+
+const embed = async (client: Client, pageId: string, componentId: string) => {
+  const connection = connect(server, client, pageId);
+  await connection.synced;
+  connection.document.transact(() => {
+    const node = new Y.XmlElement('loopComponent');
+    node.setAttribute('id', componentId);
+    connection.document.getXmlFragment(RICH_FIELD).push([node]);
+  });
+  await waitFor(() => server.collab.getState(pageId)?.length === Y.encodeStateAsUpdate(connection.document).length);
+  return connection;
+};
+
+const task = (text: string) => {
+  const item = new Y.Map<unknown>();
+  item.set('id', 'secret-item-id');
+  item.set('text', new Y.Text(text));
+  item.set('assignee', { id: 'person-id', name: 'Grace Hopper', color: '#123456' });
+  return item;
+};
+
+const liveTasks = (id: string): string[] => {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, server.collab.getState(id)!);
+  return doc.getArray<Y.Map<unknown>>(ITEMS_FIELD).map((item) => String(item.get('text')));
+};
+
+const search = async (client: Client, query: string) => (await client.get(`/api/files?q=${encodeURIComponent(query)}`)).data.files;
+
+before(async () => {
+  server = await startTestServer();
+  alice = await Client.register(server.url, 'alice');
+  bob = await Client.register(server.url, 'bob');
+  workspace = await create(alice, { type: 'workspace', title: 'Launch' });
+  page = await create(alice, { type: 'page', workspaceId: workspace, title: 'Plan' });
+  tasks = await create(alice, { type: 'component', componentType: 'tasks', workspaceId: workspace, title: 'To do' });
+});
+
+after(async () => {
+  await server.stop();
+});
+
+describe('Loop components', () => {
+  it('are found by search, with a page that shows them, and only by people who can open both', async () => {
+    const component = connect(server, alice, tasks);
+    await component.synced;
+    component.document.getArray(ITEMS_FIELD).push([task('Book the zeppelin')]);
+    await waitFor(async () => (await search(alice, 'zeppelin')).length === 0 && liveTasks(tasks).length === 1);
+    const onPage = await embed(alice, page, tasks);
+    await waitFor(async () => (await search(alice, 'zeppelin')).length === 1, 10_000);
+
+    const [found] = await search(alice, 'zeppelin');
+    assert.equal(found.id, tasks);
+    assert.match(found.snippet, /Book the zeppelin/);
+    assert.deepEqual(found.page, { id: page, type: 'page', title: 'Plan', workspaceId: workspace });
+    assert.equal((await search(alice, 'grace hopper')).length, 1);
+    assert.deepEqual(await search(alice, 'secret-item-id'), []);
+    assert.deepEqual(await search(alice, '#123456'), []);
+    assert.deepEqual(await search(bob, 'zeppelin'), []);
+
+    // Taken off its only page, a component no longer turns up.
+    onPage.document.getXmlFragment(RICH_FIELD).delete(0, 1);
+    await waitFor(async () => (await search(alice, 'zeppelin')).length === 0, 10_000);
+    const node = new Y.XmlElement('loopComponent');
+    node.setAttribute('id', tasks);
+    onPage.document.getXmlFragment(RICH_FIELD).push([node]);
+    await waitFor(async () => (await search(alice, 'zeppelin')).length === 1, 10_000);
+    component.destroy();
+    onPage.destroy();
+  });
+
+  it('are saved with the versions of a page and can be put back', async () => {
+    const version = (await alice.post(`/api/files/${page}/versions`, { name: 'Before' })).data.version;
+    const component = connect(server, alice, tasks);
+    await component.synced;
+    component.document.transact(() => {
+      const items = component.document.getArray(ITEMS_FIELD);
+      items.delete(0, 1);
+      items.push([task('Something else')]);
+    });
+    await waitFor(() => liveTasks(tasks)[0] === 'Something else');
+
+    const { components } = (await alice.get(`/api/files/${page}/versions/${version.id}/components`)).data;
+    assert.deepEqual(components.map((entry: { id: string; type: string; title: string }) => [entry.id, entry.type, entry.title]), [[tasks, 'tasks', 'To do']]);
+    const saved = new Y.Doc();
+    Y.applyUpdate(saved, Buffer.from(components[0].state, 'base64'));
+    assert.equal(String(saved.getArray<Y.Map<unknown>>(ITEMS_FIELD).get(0).get('text')), 'Book the zeppelin');
+
+    const restored = await alice.post(`/api/files/${page}/versions/${version.id}/restore-components`);
+    assert.deepEqual(restored.data, { restored: 1, skipped: 0 });
+    // Open copies follow.
+    await waitFor(() => String(component.document.getArray<Y.Map<unknown>>(ITEMS_FIELD).get(0)?.get('text')) === 'Book the zeppelin');
+    component.destroy();
+    assert.equal((await bob.get(`/api/files/${page}/versions/${version.id}/components`)).status, 404);
+    assert.equal((await bob.post(`/api/files/${page}/versions/${version.id}/restore-components`)).status, 404);
+  });
+
+  it('keep private components private in the history of a shared page', async () => {
+    const secret = await create(alice, { type: 'component', componentType: 'tasks', title: 'Private' });
+    const component = connect(server, alice, secret);
+    await component.synced;
+    component.document.getArray(ITEMS_FIELD).push([task('Hidden')]);
+    await waitFor(() => liveTasks(secret).length === 1);
+    const onPage = await embed(alice, page, secret);
+    const version = (await alice.post(`/api/files/${page}/versions`, { name: 'With private' })).data.version;
+    await alice.post(`/api/files/${workspace}/members`, { username: 'bob', role: 'editor' });
+
+    const path = `/api/files/${page}/versions/${version.id}`;
+    const ids = async (client: Client) => (await client.get(`${path}/components`)).data.components.map((entry: { id: string }) => entry.id);
+    assert.deepEqual((await ids(alice)).sort(), [secret, tasks].sort());
+    assert.deepEqual(await ids(bob), [tasks]);
+    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 0 });
+    assert.deepEqual(await search(bob, 'Hidden'), []);
+
+    // Someone who may only look at a component cannot roll it back.
+    await alice.post(`/api/files/${secret}/members`, { username: 'bob', role: 'viewer' });
+    assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 1 });
+    component.destroy();
+    onPage.destroy();
+  });
+
+  it('save a version of their page when they change', async () => {
+    const other = await create(alice, { type: 'page', workspaceId: workspace, title: 'Other' });
+    const onPage = await embed(alice, other, tasks);
+    await waitFor(() => server.db.prepare('SELECT 1 FROM page_components WHERE page_id = ?').get(other) !== undefined, 10_000);
+    server.db.prepare('UPDATE versions SET created_at = created_at - 3600000 WHERE file_id = ?').run(other);
+    const component = connect(server, alice, tasks);
+    await component.synced;
+    component.document.getArray(ITEMS_FIELD).push([task('Later')]);
+    const count = async () => (await alice.get(`/api/files/${other}/versions`)).data.versions.length;
+    await waitFor(async () => (await count()) === 2, 10_000);
+    component.destroy();
+    onPage.destroy();
+  });
+});

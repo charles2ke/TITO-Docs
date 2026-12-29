@@ -237,14 +237,15 @@ test('keeps the pages and components of a trashed workspace read-only', async ({
   await snap(page, 'loop-trashed-workspace-component');
 });
 
-test('downloads a page as a PDF, with links to its components', async ({ page }) => {
+test('downloads a page as a PDF, with the content of its components', async ({ page }) => {
   await newWorkspace(page);
   await newLineAtEnd(page);
   await page.getByTestId('insert-menu').click();
   await page.getByTestId('insert-tasks').click();
   const card = componentCard(page, 'tasks');
   await expect(card.getByRole('textbox', { name: 'Task' })).toBeFocused();
-  const href = await card.getByRole('link', { name: 'Open in full view' }).getAttribute('href');
+  await page.keyboard.type('Book the venue');
+  await expect(card.getByRole('textbox', { name: 'Task' })).toHaveValue('Book the venue');
 
   const download = page.waitForEvent('download');
   await page.getByTestId('page-options').click();
@@ -259,14 +260,68 @@ test('downloads a page as a PDF, with links to its components', async ({ page })
   const content = await readPdf(bytes);
   expect(content.title).toBe('Welcome');
   expect(content.pages).toHaveLength(1);
-  // The page's title comes first, and components (whose content lives elsewhere) are links.
+  // The page's title comes first, and components show what is in them.
   expect(content.pages[0]![0]).toBe('Welcome');
   expect(content.pages[0]).toContain('Get started');
-  expect(content.pages[0]![content.pages[0]!.length - 1]).toBe('Task list (Loop component)');
-  expect(content.links).toEqual([new URL(href!, page.url()).href]);
+  expect(content.pages[0]!.slice(-2)).toEqual(['Task list', expect.stringContaining('Book the venue')]);
+  expect(content.links).toEqual([]);
   const viewer = await showPdfPage(page.context(), bytes);
   await snap(viewer, 'loop-pdf');
   await viewer.close();
+});
+
+test('covers components in search, Markdown downloads and version history', async ({ page }) => {
+  await newWorkspace(page);
+  await newLineAtEnd(page);
+  await page.getByTestId('insert-menu').click();
+  await page.getByTestId('insert-voting').click();
+  const card = componentCard(page, 'voting');
+  await expect(card).toBeVisible();
+  await card.getByRole('textbox', { name: 'Option' }).first().fill('Marzipan pancakes');
+  await card.getByRole('button', { name: /^Vote \(0 votes\)/ }).first().click();
+
+  const option = page.getByRole('menu', { name: 'Page options' });
+  const download = page.waitForEvent('download');
+  await page.getByTestId('page-options').click();
+  await option.getByRole('menuitem', { name: 'Download' }).click();
+  await page.getByRole('menuitem', { name: 'Markdown (.md)' }).click();
+  const markdown = await readFile(await (await download).path(), 'utf8');
+  expect(markdown).toContain('### Voting table');
+  expect(markdown).toMatch(/\| Marzipan pancakes \| +\| 1 \| Maria Garcia \|/);
+
+  // A named version keeps the component as it is now.
+  await page.getByTestId('page-options').click();
+  await page.getByTestId('menu-versions').click();
+  const history = page.getByTestId('version-history');
+  await history.getByTestId('name-current-version').click();
+  await page.getByRole('textbox', { name: 'Version name' }).fill('With pancakes');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(history.getByTestId('version-paper')).toContainText('Marzipan pancakes');
+  await snap(page, 'loop-version-components');
+  await history.getByRole('button', { name: 'Close version history' }).click();
+
+  await card.getByRole('textbox', { name: 'Option' }).first().fill('Dry toast');
+  await page.getByTestId('page-options').click();
+  await page.getByTestId('menu-versions').click();
+  await history.getByRole('button', { name: /^With pancakes/ }).click();
+  await expect(history.getByTestId('version-paper')).toContainText('Marzipan pancakes');
+  await history.getByTestId('restore-version').click();
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(history).toBeHidden();
+  await expect(card.getByRole('textbox', { name: 'Option' }).first()).toHaveValue('Marzipan pancakes');
+  await expect(card).toContainText('1 vote from 1 person');
+
+  const pageUrl = page.url();
+  await expect
+    .poll(async () => (await (await page.request.get('/api/files?q=marzipan')).json()).files.length, { timeout: 15_000 })
+    .toBeGreaterThan(0);
+  await page.goto('/');
+  await page.getByRole('searchbox').fill('marzipan');
+  const result = page.locator('.file-row').filter({ hasText: 'Marzipan pancakes' }).first();
+  await expect(result).toContainText('Loop component in Welcome');
+  await snap(page, 'loop-search-component');
+  await result.getByRole('link').click();
+  await expect(page).toHaveURL(pageUrl);
 });
 
 test('fits a phone screen, with the pages in a drawer', async ({ page }) => {

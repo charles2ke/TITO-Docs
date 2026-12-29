@@ -203,9 +203,12 @@ export function exportMarkdown(html: string): string {
     blankReplacement: (_content, node) =>
       (node as HTMLElement).getAttribute?.('data-type') === 'page-break'
         ? PAGE_BREAK_MARKDOWN
-        : (node as unknown as { isBlock: boolean }).isBlock
-          ? '\n\n'
-          : '',
+        : // Line breaks in empty cells would end the table.
+          (node as HTMLElement).closest?.('td, th')
+          ? ''
+          : (node as unknown as { isBlock: boolean }).isBlock
+            ? '\n\n'
+            : '',
   });
   service.use(gfm);
   service.keep(['sub', 'sup']);

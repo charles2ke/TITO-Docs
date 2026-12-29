@@ -66,6 +66,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - Insert them from the `/` menu or the Insert menu.
   - Each component has its own link, so people can open just the component. Their changes show up live on the page.
   - Components made on a page share the workspace's access. Components made on their own are private until shared.
+  - Search finds what's in the components of your pages. Page downloads include it, and so does a page's version history: restoring a version also restores the components on it that you can edit.
 - **Phones:** on small screens the page tree moves into a drawer.
 
 ### Everywhere
@@ -246,7 +247,7 @@ On every pull request, CI:
 - The Markdown preview doesn't scroll along with the editor, and images in it load from wherever they're hosted, so an image someone adds can tell its host when the file is viewed.
 
 **Workspaces**
-- Components aren't included in version history, search or downloads.
+- Downloads show a link in place of a component that can't be opened, for example because the reader has no access to it. Versions saved before components were included in version history show links too, and restoring one leaves the components as they are.
 - Dragging a block re-creates it, so text someone else types into that block at the same moment is lost.
 
 **AI assistant**
