@@ -71,10 +71,10 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 
 ### Everywhere
 
-- Offline editing: files you've opened stay available without a connection, and your changes are merged with everyone else's when you're back online. Starting the app offline needs HTTPS (or localhost), because browsers only allow it there.
 ![The home page, with templates and recent files. One file is starred, and one was shared by another person.](docs/screenshots/home.png)
 
 - **Real-time collaboration:** live cursors with names, and the avatars of everyone in the file.
+- **Offline editing:** files you've opened stay available without a connection, and your changes are merged with everyone else's when you're back online. Starting the app offline needs HTTPS (or localhost), because browsers only allow it there.
 - **Sharing:** invite people as viewers, commenters or editors, or turn on link sharing for everyone signed in. Access changes apply to files that are already open, right away.
 - **Home:** your recent files, your own files, files shared with you, starred files and the trash, with search by name and content.
 - **AI assistant** (when the server has an AI provider set up, see [AI providers](#ai-providers)): in documents (**Tools > AI assistant…**) and workspace pages (**More options > AI assistant…**), or type `/ai`. Pick OpenAI, Anthropic Claude, Google Gemini or Microsoft 365 Copilot, then:
