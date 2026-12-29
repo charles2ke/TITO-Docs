@@ -46,6 +46,12 @@ test('edits made offline survive a reload and merge with what others wrote meanw
   await page.reload();
   await expect.poll(() => docBlocks(page), { timeout: 15_000 }).toEqual(['First line written offline', 'Second line']);
   await offlineStatus(page);
+  const backupKey = await page.evaluate((id) =>
+    Object.keys(localStorage).find((key) => key.startsWith('titodocs-latest:') && key.endsWith(`:${id}`)), file.id);
+  expect(backupKey).toBeTruthy();
+  await page.reload();
+  await expect.poll(() => docBlocks(page), { timeout: 15_000 }).toEqual(['First line written offline', 'Second line']);
+  expect(await page.evaluate((key) => localStorage.getItem(key!), backupKey)).toBeTruthy();
   await docEditor(page).getByText('First line').click();
   await page.keyboard.press('End');
   await page.keyboard.type(', twice');
@@ -57,6 +63,7 @@ test('edits made offline survive a reload and merge with what others wrote meanw
   await expect.poll(() => docBlocks(page), { timeout: 20_000 }).toEqual(merged);
   await expect.poll(() => docBlocks(victor)).toEqual(merged);
   await waitForSync(page);
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key!), backupKey)).toBeNull();
 });
 
 test('changes in a file that is closed again are sent from the home page', async ({ page, context }) => {
@@ -202,6 +209,47 @@ test('losing edit access while offline shows the current version instead', async
   await expect.poll(() => docBlocks(victor)).toEqual(['Accepted.']);
   await expect(victor.getByTestId('save-status')).toHaveText(/View only/);
 });
+
+for (const failure of ['getter', 'write'] as const) {
+  test(`discarding refused edits works when session storage ${failure} fails`, async ({ page, openAs }) => {
+    const file = await createFile(page, { type: 'doc', title: `Refused with blocked ${failure}` });
+    await addMember(page, file.id, 'victor', 'editor');
+    const victor = await openAs('victor');
+    await victor.goto(`/d/${file.id}`);
+    await waitForSync(victor);
+    await docEditor(victor).click();
+    await victor.keyboard.type('Accepted.');
+    await waitForSync(victor);
+    await victor.context().setOffline(true);
+    await offlineStatus(victor);
+    await victor.keyboard.type(' Refused.');
+    await addMember(page, file.id, 'victor', 'viewer');
+    let warned = false;
+    victor.on('dialog', (dialog) => {
+      warned = dialog.message().includes("Some of your changes weren't saved");
+      void dialog.accept();
+    });
+    await victor.evaluate((kind) => {
+      if (kind === 'getter') {
+        Object.defineProperty(window, 'sessionStorage', {
+          configurable: true,
+          get() { throw new DOMException('Storage blocked', 'SecurityError'); },
+        });
+      } else {
+        const storage = window.sessionStorage;
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (this === storage) throw new DOMException('Storage full', 'QuotaExceededError');
+          return original.call(this, key, value);
+        };
+      }
+    }, failure);
+    await victor.context().setOffline(false);
+    await expect.poll(() => docBlocks(victor), { timeout: 20_000 }).toEqual(['Accepted.']);
+    await expect(victor.getByTestId('save-status')).toHaveText(/View only/);
+    expect(warned).toBe(true);
+  });
+}
 
 test('a block dragged while someone else types in it keeps their text', async ({ page, context, openAs }) => {
   const workspace = await createFile(page, { type: 'workspace', title: 'Drag offline' });

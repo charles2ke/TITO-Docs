@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import * as Y from 'yjs';
-import { savePageVersion } from '../components.ts';
+import { componentIds, savePageVersion } from '../components.ts';
 import type { Collab } from '../collab.ts';
 import { transaction, type DB } from '../db.ts';
 import {
@@ -15,7 +15,6 @@ import {
 } from '../http.ts';
 import {
   createFile,
-  createVersion,
   escapeLike,
   getAclRoot,
   getFile,
@@ -551,24 +550,29 @@ export function fileRoutes(db: DB, collab: Collab): Router {
     const skipped = allEntries.length - entries.length;
 
     if (entries.length) {
-      const emptyPage = new Y.Doc();
-      const pageState = collab.getState(file.id) ?? Y.encodeStateAsUpdate(emptyPage);
-      emptyPage.destroy();
-      transaction(db, () => {
-        const backupId = createVersion(db, file.id, pageState, {
-          name: 'Before restoring components',
-          userId: user.id,
+      const currentPage = new Y.Doc();
+      const pageState = collab.getState(file.id);
+      if (pageState) Y.applyUpdate(currentPage, pageState);
+      const currentComponentIds = new Set(componentIds(currentPage));
+      try {
+        transaction(db, () => {
+          const backupId = savePageVersion(db, file.id, currentPage, collab.getState, {
+            name: 'Before restoring components',
+            userId: user.id,
+          });
+          const insert = db.prepare(
+            'INSERT INTO version_components (version_id, component_id, title, state) VALUES (?, ?, ?, ?)',
+          );
+          for (const { component } of entries.filter(({ component }) => !currentComponentIds.has(component.id))) {
+            const emptyComponent = new Y.Doc();
+            const state = collab.getState(component.id) ?? Y.encodeStateAsUpdate(emptyComponent);
+            emptyComponent.destroy();
+            insert.run(backupId, component.id, component.title, state);
+          }
         });
-        const insert = db.prepare(
-          'INSERT INTO version_components (version_id, component_id, title, state) VALUES (?, ?, ?, ?)',
-        );
-        for (const { component } of entries) {
-          const emptyComponent = new Y.Doc();
-          const state = collab.getState(component.id) ?? Y.encodeStateAsUpdate(emptyComponent);
-          emptyComponent.destroy();
-          insert.run(backupId, component.id, component.title, state);
-        }
-      });
+      } finally {
+        currentPage.destroy();
+      }
     }
 
     let restored = 0;

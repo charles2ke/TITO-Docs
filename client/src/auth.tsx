@@ -47,8 +47,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [userId]);
 
   useEffect(() => {
-    if (!sessionStorage.getItem(REFUSED_NOTICE)) return;
-    sessionStorage.removeItem(REFUSED_NOTICE);
+    try {
+      if (!sessionStorage.getItem(REFUSED_NOTICE)) return;
+      sessionStorage.removeItem(REFUSED_NOTICE);
+    } catch {
+      return;
+    }
     toast.show("Some of your changes weren't saved, because your access to the file has changed. This is the current version.", {
       kind: 'error',
       duration: 15_000,

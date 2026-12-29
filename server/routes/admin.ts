@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import type { AdminUser } from '../../shared/types.ts';
 import type { Collab } from '../collab.ts';
-import type { DB } from '../db.ts';
-import { badRequest, currentUser, notFound, requireAdmin } from '../http.ts';
+import { transaction, type DB } from '../db.ts';
+import { badRequest, currentUser, forbidden, notFound, requireAdmin } from '../http.ts';
 import { getUserById, toCurrentUser, type UserRow } from '../models.ts';
 import { createPasswordReset, endUserSessions } from '../password-reset.ts';
 
@@ -43,21 +43,37 @@ export function adminRoutes(db: DB, collab: Collab): Router {
   });
 
   router.patch('/users/:id', (req, res) => {
-    const user = getUserById(db, req.params.id);
-    if (!user) throw notFound('There is no such account.');
     const { disabled, admin } = (req.body ?? {}) as { disabled?: unknown; admin?: unknown };
     if (disabled !== undefined && typeof disabled !== 'boolean') throw badRequest('disabled must be true or false.');
     if (admin !== undefined && typeof admin !== 'boolean') throw badRequest('admin must be true or false.');
-    // This also means there is always an admin left.
-    if (user.id === currentUser(req).id) throw badRequest('You cannot change your own account here.');
-    if (admin !== undefined) db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(admin ? 1 : 0, user.id);
-    if (disabled !== undefined) {
-      db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(disabled ? Date.now() : null, user.id);
-      if (disabled) {
-        db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
-        collab.closeSessions(endUserSessions(db, user.id));
+    let revoked: string[] = [];
+    transaction(db, () => {
+      const acting = getUserById(db, currentUser(req).id);
+      if (!acting?.is_admin || acting.disabled_at) throw forbidden('Only server admins can do that.');
+
+      const user = getUserById(db, req.params.id);
+      if (!user) throw notFound('There is no such account.');
+      if (user.id === acting.id) throw badRequest('You cannot change your own account here.');
+
+      const finalAdmin = admin === undefined ? !!user.is_admin : admin as boolean;
+      const finalDisabled = disabled === undefined ? !!user.disabled_at : disabled as boolean;
+      if (user.is_admin && !user.disabled_at && (!finalAdmin || finalDisabled)) {
+        const enabledAdmins = db.prepare(
+          'SELECT COUNT(*) AS count FROM users WHERE is_admin = 1 AND disabled_at IS NULL',
+        ).get() as { count: number };
+        if (enabledAdmins.count <= 1) throw badRequest('You cannot disable or demote the last enabled admin.');
       }
-    }
+
+      if (admin !== undefined) db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(admin ? 1 : 0, user.id);
+      if (disabled !== undefined) {
+        db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(disabled ? Date.now() : null, user.id);
+        if (disabled) {
+          db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
+          revoked = endUserSessions(db, user.id);
+        }
+      }
+    });
+    if (revoked.length) collab.closeSessions(revoked);
     res.json({ users: listUsers(db) });
   });
 

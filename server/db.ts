@@ -143,12 +143,22 @@ export const MIGRATIONS: (string | ((db: DB) => void))[] = [
       .all() as { id: string; type: FileType }[];
     const readState = db.prepare('SELECT state FROM ydocs WHERE name = ?');
     for (const row of rows) {
-      const { state } = readState.get(row.id) as { state: Uint8Array };
+      const found = readState.get(row.id) as { state: Uint8Array } | undefined;
+      if (!found) continue;
       const doc = new Y.Doc();
-      Y.applyUpdate(doc, state);
-      if (row.type === 'page') trackPageComponents(db, row.id, doc);
-      else db.prepare('UPDATE files SET text_content = ? WHERE id = ?').run(extractText(doc, row.type), row.id);
-      doc.destroy();
+      try {
+        try {
+          Y.applyUpdate(doc, found.state);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`Skipping corrupt Yjs state for ${row.type} ${row.id}: ${message}`);
+          continue;
+        }
+        if (row.type === 'page') trackPageComponents(db, row.id, doc);
+        else db.prepare('UPDATE files SET text_content = ? WHERE id = ?').run(extractText(doc, row.type), row.id);
+      } finally {
+        doc.destroy();
+      }
     }
   },
 ];

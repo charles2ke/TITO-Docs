@@ -8,7 +8,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import express from 'express';
+import * as Y from 'yjs';
+import { RICH_FIELD } from '../../shared/types.ts';
+import type { Collab } from '../collab.ts';
 import { MIGRATIONS, openDatabase } from '../db.ts';
+import { authenticate, errorHandler } from '../http.ts';
+import { adminRoutes } from '../routes/admin.ts';
+import { hashToken } from '../security.ts';
 import { Client, connect, startTestServer, type TestServer } from './helpers.ts';
 
 /** Accepts any email and keeps it. */
@@ -116,6 +123,75 @@ describe('password reset by email', () => {
 });
 
 describe('admin', () => {
+  for (const invalidation of ['demote', 'disable'] as const) {
+    it(`rejects a stale authenticated admin after ${invalidation} before body parsing`, { timeout: 5000 }, async () => {
+      const db = new DatabaseSync(':memory:');
+      for (const migration of MIGRATIONS) {
+        if (typeof migration === 'string') db.exec(migration);
+        else migration(db);
+      }
+      for (const id of ['actor', 'other-admin']) {
+        db.prepare(
+          `INSERT INTO users (id, username, display_name, password_hash, color, created_at, is_admin)
+           VALUES (?, ?, ?, 'unused', '#000000', 1, 1)`,
+        ).run(id, id, id);
+        db.prepare(
+          'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+        ).run(hashToken(id), id, Date.now(), Date.now() + 60_000);
+      }
+
+      let release!: () => void;
+      let reached!: () => void;
+      let authenticatedAdmin = false;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const waiting = new Promise<void>((resolve) => { reached = resolve; });
+      const app = express();
+      app.use(authenticate(db));
+      app.use((req, _res, next) => {
+        if (req.headers['x-hold-after-auth'] !== 'yes') return next();
+        authenticatedAdmin = req.user?.id === 'actor' && !!req.user.is_admin && !req.user.disabled_at;
+        reached();
+        void gate.then(() => next());
+      });
+      app.use(express.json());
+      app.use('/api/admin', adminRoutes(db, {
+        closeSessions: () => undefined,
+      } as unknown as Collab));
+      app.use(errorHandler);
+      const listener = app.listen(0, '127.0.0.1');
+      let pending: ReturnType<Client['request']> | undefined;
+      try {
+        await once(listener, 'listening');
+        const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+        const actor = new Client(url);
+        actor.cookie = 'titodocs_session=actor';
+        const other = new Client(url);
+        other.cookie = 'titodocs_session=other-admin';
+        const targetBefore = db.prepare('SELECT * FROM users WHERE id = ?').get('other-admin');
+
+        pending = actor.request('PATCH', '/api/admin/users/other-admin',
+          { admin: false, disabled: true }, { 'x-hold-after-auth': 'yes' });
+        await waiting;
+        assert.equal(authenticatedAdmin, true);
+        const changed = await other.patch('/api/admin/users/actor',
+          invalidation === 'demote' ? { admin: false } : { disabled: true });
+        assert.equal(changed.status, 200);
+
+        release();
+        assert.equal((await pending).status, 403);
+        assert.deepEqual(db.prepare('SELECT * FROM users WHERE id = ?').get('other-admin'), targetBefore);
+      } finally {
+        release();
+        await pending?.catch(() => undefined);
+        await new Promise<void>((resolve, reject) => {
+          listener.close((error) => error ? reject(error) : resolve());
+          listener.closeAllConnections();
+        });
+        db.close();
+      }
+    });
+  }
+
   it('manages accounts', async () => {
     const root = await Client.register(server.url, 'root');
     const cat = await Client.register(server.url, 'cat');
@@ -163,6 +239,43 @@ describe('admin', () => {
     await root.patch(`/api/admin/users/${catInfo.id}`, { disabled: false });
     assert.equal((await cat.post('/api/auth/login', { username: 'cat', password: PASSWORD })).status, 200);
   });
+
+  it('rejects disabling or demoting the last enabled admin', async () => {
+    const root = await Client.register(server.url, 'race-root');
+    await promisify(execFile)(process.execPath, ['server/make-admin.ts', 'race-root'], {
+      env: { ...process.env, DATA_DIR: server.dataDir },
+    });
+    assert.equal((await root.patch('/api/admin/users/not-a-user', { disabled: true })).status, 404);
+
+    const rootInfo = (await root.get('/api/admin/users')).data.users.find(
+      (user: { username: string }) => user.username === 'race-root',
+    );
+    assert.equal((await root.patch(`/api/admin/users/${rootInfo.id}`, { admin: false })).status, 400);
+    assert.equal((await root.patch(`/api/admin/users/${rootInfo.id}`, { disabled: true })).status, 400);
+
+    const cat = await Client.register(server.url, 'race-cat');
+    const catInfo = (await root.get('/api/admin/users')).data.users.find(
+      (user: { username: string }) => user.username === 'race-cat',
+    );
+    await promisify(execFile)(process.execPath, ['server/make-admin.ts', 'race-cat'], {
+      env: { ...process.env, DATA_DIR: server.dataDir },
+    });
+    const countBefore = (server.db.prepare(
+      'SELECT COUNT(*) AS count FROM users WHERE is_admin = 1 AND disabled_at IS NULL',
+    ).get() as { count: number }).count;
+    const [disableResult, demoteResult] = await Promise.all([
+      root.patch(`/api/admin/users/${catInfo.id}`, { disabled: true }),
+      cat.patch(`/api/admin/users/${rootInfo.id}`, { admin: false }),
+    ]);
+    const statuses = [disableResult.status, demoteResult.status].sort();
+    assert.equal(statuses.filter((status) => status === 200).length, 1);
+    assert.ok(statuses.includes(401) || statuses.includes(403));
+    const countAfter = (server.db.prepare(
+      'SELECT COUNT(*) AS count FROM users WHERE is_admin = 1 AND disabled_at IS NULL',
+    ).get() as { count: number }).count;
+    assert.ok(countAfter >= 1);
+    assert.ok(countAfter < countBefore);
+  });
 });
 
 describe('upgrading', () => {
@@ -183,6 +296,46 @@ describe('upgrading', () => {
       disabled_at: null,
     });
     db.close();
+    rmSync(dir, { recursive: true });
+  });
+
+  it('skips corrupt Yjs rows while continuing migration indexing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'titodocs-corrupt-migration-'));
+    const db = new DatabaseSync(join(dir, 'titodocs.db'));
+    db.exec(MIGRATIONS[0] as string);
+    db.exec(MIGRATIONS[1] as string);
+    db.exec(`PRAGMA user_version = 2`);
+    db.prepare(
+      'INSERT INTO users (id, username, display_name, password_hash, color, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('u', 'corrupt-test', 'Corrupt Test', 'x', '#000000', 1);
+    db.prepare(
+      'INSERT INTO files (id, type, title, owner_id, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('bad-page', 'page', 'Bad', 'u', 0, 1, 1);
+    db.prepare(
+      'INSERT INTO files (id, type, title, owner_id, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('good-page', 'page', 'Good', 'u', 0, 1, 1);
+    db.prepare(
+      'INSERT INTO files (id, type, title, owner_id, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('component', 'component', 'Component', 'u', 0, 1, 1);
+    db.prepare(
+      'INSERT INTO ydocs (name, file_id, state, updated_at) VALUES (?, ?, ?, ?)',
+    ).run('bad-page', 'bad-page', Buffer.from([255]), 1);
+    const valid = new Y.Doc();
+    const embed = new Y.XmlElement('loopComponent');
+    embed.setAttribute('id', 'component');
+    valid.getXmlFragment(RICH_FIELD).insert(0, [embed]);
+    db.prepare(
+      'INSERT INTO ydocs (name, file_id, state, updated_at) VALUES (?, ?, ?, ?)',
+    ).run('good-page', 'good-page', Buffer.from(Y.encodeStateAsUpdate(valid)), 1);
+    valid.destroy();
+    db.close();
+
+    const migrated = openDatabase(dir);
+    assert.equal((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 3);
+    assert.deepEqual({ ...migrated.prepare('SELECT page_id, component_id FROM page_components').get() }, {
+      page_id: 'good-page', component_id: 'component',
+    });
+    migrated.close();
     rmSync(dir, { recursive: true });
   });
 });

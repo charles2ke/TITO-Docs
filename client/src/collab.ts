@@ -343,12 +343,29 @@ export const REFUSED_NOTICE = 'titodocs-changes-refused';
 /** The server didn't accept a change (e.g. access was lowered while offline), so this browser's copy is no longer right. */
 async function onRefused(entry: Entry): Promise<void> {
   // A room that is refused again right after starting afresh is left alone, rather than reloading forever.
-  const recent = Number(sessionStorage.getItem(`${REFUSED_NOTICE}:${entry.name}`) ?? 0);
+  let recent = 0;
+  try {
+    recent = Number(sessionStorage.getItem(`${REFUSED_NOTICE}:${entry.name}`) ?? 0);
+  } catch {
+    // The notice is optional when session storage is unavailable.
+  }
   if (!entry.provider.pending || refusals.has(entry.name) || Date.now() - recent < 60_000) return;
   refusals.add(entry.name);
-  sessionStorage.setItem(`${REFUSED_NOTICE}:${entry.name}`, String(Date.now()));
-  sessionStorage.setItem(REFUSED_NOTICE, '1');
+  let noticeStored = true;
+  try {
+    sessionStorage.setItem(`${REFUSED_NOTICE}:${entry.name}`, String(Date.now()));
+    sessionStorage.setItem(REFUSED_NOTICE, '1');
+  } catch {
+    noticeStored = false;
+  }
   await entry.provider.stored?.forget();
+  if (!noticeStored) {
+    try {
+      window.alert("Some of your changes weren't saved, because your access to the file has changed.");
+    } catch {
+      // Reload even if the browser cannot show the warning.
+    }
+  }
   window.location.reload();
 }
 

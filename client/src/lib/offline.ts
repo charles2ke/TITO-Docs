@@ -235,7 +235,6 @@ export async function storeRoom(room: string, doc: Y.Doc): Promise<StoredRoom | 
     Y.applyUpdate(doc, latest);
     record.pending = true;
     await write(key, record);
-    removeStorageKey(lastWords);
   }
   const keeper = keepLastWords(owner, lastWords, doc, persistence, !!record.pending);
   const stopWriting = trackWriter(owner, doc, async () => {

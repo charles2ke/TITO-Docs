@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import * as Y from 'yjs';
+import { componentIds } from '../components.ts';
 import { ITEMS_FIELD, RICH_FIELD } from '../../shared/types.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
@@ -216,6 +217,78 @@ describe('Loop components', () => {
     onPage.destroy();
   });
 
+  it('backs up current page components absent from the version being restored', async () => {
+    const currentPage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Current page' });
+    const componentA = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Component A',
+    });
+    const componentB = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Component B',
+    });
+    const onPage = await embed(alice, currentPage, componentA);
+    const tasksA = connect(server, alice, componentA);
+    await tasksA.synced;
+    tasksA.document.getArray(ITEMS_FIELD).push([task('A before')]);
+    await waitFor(() => liveTasks(componentA)[0] === 'A before');
+
+    const version = (await alice.post(`/api/files/${currentPage}/versions`, { name: 'Only A' })).data.version;
+    const savedVersion = new Y.Doc();
+    Y.applyUpdate(savedVersion, Buffer.from((await alice.get(`/api/files/${currentPage}/versions/${version.id}`)).data));
+    assert.deepEqual(componentIds(savedVersion), [componentA]);
+    savedVersion.destroy();
+    onPage.document.transact(() => {
+      const node = new Y.XmlElement('loopComponent');
+      node.setAttribute('id', componentB);
+      onPage.document.getXmlFragment(RICH_FIELD).push([node]);
+    });
+    await waitFor(() => {
+      const state = server.collab.getState(currentPage);
+      if (!state) return false;
+      const livePage = new Y.Doc();
+      Y.applyUpdate(livePage, state);
+      const containsB = componentIds(livePage).includes(componentB);
+      livePage.destroy();
+      return containsB;
+    });
+    const tasksB = connect(server, alice, componentB);
+    await tasksB.synced;
+    tasksB.document.getArray(ITEMS_FIELD).push([task('B current')]);
+    await waitFor(() => liveTasks(componentB)[0] === 'B current');
+    tasksA.document.getArray(ITEMS_FIELD).push([task('A current')]);
+    await waitFor(() => liveTasks(componentA).includes('A current'));
+
+    assert.deepEqual(
+      (await alice.post(`/api/files/${currentPage}/versions/${version.id}/restore-components`)).data,
+      { restored: 1, skipped: 0 },
+    );
+    await waitFor(() => liveTasks(componentA)[0] === 'A before');
+    assert.equal(liveTasks(componentB)[0], 'B current');
+    const backup = (await alice.get(`/api/files/${currentPage}/versions`)).data.versions.find(
+      (entry: { name: string | null }) => entry.name === 'Before restoring components',
+    );
+    assert.ok(backup);
+    const backupPage = new Y.Doc();
+    Y.applyUpdate(backupPage, Buffer.from((await alice.get(`/api/files/${currentPage}/versions/${backup.id}`)).data));
+    assert.deepEqual(componentIds(backupPage).sort(), [componentA, componentB].sort());
+    const backupComponents = (await alice.get(`/api/files/${currentPage}/versions/${backup.id}/components`)).data.components;
+    assert.deepEqual(backupComponents.map((entry: { id: string }) => entry.id).sort(), [componentA, componentB].sort());
+    const savedB = new Y.Doc();
+    Y.applyUpdate(savedB, Buffer.from(backupComponents.find((entry: { id: string }) => entry.id === componentB).state, 'base64'));
+    assert.equal(String(savedB.getArray<Y.Map<unknown>>(ITEMS_FIELD).get(0).get('text')), 'B current');
+
+    savedB.destroy();
+    backupPage.destroy();
+    tasksA.destroy();
+    tasksB.destroy();
+    onPage.destroy();
+  });
+
   it('keep private components private in the history of a shared page', async () => {
     const secret = await create(alice, { type: 'component', componentType: 'tasks', title: 'Private' });
     const component = connect(server, alice, secret);
@@ -231,6 +304,20 @@ describe('Loop components', () => {
     assert.deepEqual((await ids(alice)).sort(), [secret, tasks].sort());
     assert.deepEqual(await ids(bob), [tasks]);
     assert.deepEqual((await bob.post(`${path}/restore-components`)).data, { restored: 1, skipped: 0 });
+    const backup = (await alice.get(`/api/files/${page}/versions`)).data.versions.find(
+      (entry: { name: string | null }) => entry.name === 'Before restoring components',
+    );
+    assert.ok(backup);
+    assert.deepEqual(
+      (await alice.get(`/api/files/${page}/versions/${backup.id}/components`)).data.components
+        .map((entry: { id: string }) => entry.id).sort(),
+      [secret, tasks].sort(),
+    );
+    assert.deepEqual(
+      (await bob.get(`/api/files/${page}/versions/${backup.id}/components`)).data.components
+        .map((entry: { id: string }) => entry.id),
+      [tasks],
+    );
     assert.deepEqual(await search(bob, 'Hidden'), []);
 
     // Someone who may only look at a component cannot roll it back.
