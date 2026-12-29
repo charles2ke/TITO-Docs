@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +124,85 @@ describe('password reset by email', () => {
 });
 
 describe('admin', () => {
+  it('rechecks the session and privileges after a delayed JSON body before admin actions', { timeout: 5000 }, async () => {
+    const actor = await Client.register(server.url, 'body-delay-admin');
+    const target = await Client.register(server.url, 'body-delay-target');
+    const actorId = (await actor.get('/api/auth/me')).data.user.id as string;
+    const targetId = (await target.get('/api/auth/me')).data.user.id as string;
+    server.db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(actorId);
+    const session = server.db.prepare('SELECT token_hash FROM sessions WHERE user_id = ?').get(actorId) as {
+      token_hash: string;
+    };
+
+    const db = server.db;
+    const originalPrepare = db.prepare.bind(db);
+    let observeSessionRead: (() => void) | undefined;
+    db.prepare = ((...args: Parameters<typeof db.prepare>) => {
+      const statement = originalPrepare(...args);
+      if (args[0] !== 'SELECT user_id, expires_at FROM sessions WHERE token_hash = ?') return statement;
+      const originalGet = statement.get.bind(statement);
+      statement.get = ((...params: Parameters<typeof statement.get>) => {
+        const row = originalGet(...params);
+        const observed = observeSessionRead;
+        observeSessionRead = undefined;
+        observed?.();
+        return row;
+      }) as typeof statement.get;
+      return statement;
+    }) as typeof db.prepare;
+
+    try {
+      for (const invalidation of ['revoke', 'demote', 'disable'] as const) {
+        db.prepare('UPDATE users SET is_admin = 1, disabled_at = NULL WHERE id = ?').run(actorId);
+        db.prepare(
+          'INSERT OR REPLACE INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+        ).run(session.token_hash, actorId, Date.now(), Date.now() + 60_000);
+
+        const initialAuth = new Promise<void>((resolve) => { observeSessionRead = resolve; });
+        const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const request = httpRequest(`${server.url}/api/admin/users/${targetId}/reset`, {
+            method: 'POST',
+            headers: {
+              cookie: actor.cookie,
+              'content-type': 'application/json',
+              'content-length': '2',
+            },
+          }, (incoming) => {
+            let body = '';
+            incoming.setEncoding('utf8');
+            incoming.on('data', (chunk: string) => { body += chunk; });
+            incoming.on('end', () => resolve({ status: incoming.statusCode ?? 0, body }));
+          });
+          request.on('error', reject);
+          request.write('{');
+          void initialAuth.then(() => {
+            if (invalidation === 'revoke') {
+              db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(session.token_hash);
+            } else if (invalidation === 'demote') {
+              db.prepare('UPDATE users SET is_admin = 0 WHERE id = ?').run(actorId);
+            } else {
+              db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').run(Date.now(), actorId);
+            }
+            request.end('}');
+          });
+        });
+
+        const result = await response;
+        assert.equal(result.status, invalidation === 'demote' ? 403 : 401);
+        assert.equal(JSON.parse(result.body).token, undefined);
+        assert.equal(
+          (db.prepare('SELECT COUNT(*) AS count FROM password_resets WHERE user_id = ?').get(targetId) as {
+            count: number;
+          }).count,
+          0,
+        );
+      }
+    } finally {
+      observeSessionRead = undefined;
+      db.prepare = originalPrepare;
+    }
+  });
+
   for (const invalidation of ['demote', 'disable'] as const) {
     it(`rejects a stale authenticated admin after ${invalidation} before body parsing`, { timeout: 5000 }, async () => {
       const db = new DatabaseSync(':memory:');

@@ -56,6 +56,7 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
     res.json({ ok: true });
   });
   app.use('/api/auth', authRoutes(db, config, collab));
+  app.use('/api/admin', authenticate(db));
   app.use('/api/admin', adminRoutes(db, collab));
   app.use('/api/files', fileRoutes(db, collab));
   app.use('/api/users', userRoutes(db));

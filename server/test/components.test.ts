@@ -3,6 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import * as Y from 'yjs';
 import { componentIds } from '../components.ts';
 import { ITEMS_FIELD, RICH_FIELD } from '../../shared/types.ts';
+import { hashToken } from '../security.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
 let server: TestServer;
@@ -146,6 +147,132 @@ describe('Loop components', () => {
       (await alice.get('/api/files?q=Boundary&type=component')).data.files.length === 0,
     10_000);
     onPage.destroy();
+  });
+
+  it('rechecks the session before applying a component restore', async () => {
+    const racePage = await create(alice, { type: 'page', workspaceId: workspace, title: 'Race restore page' });
+    const raceTasks = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: workspace,
+      title: 'Race restore tasks',
+    });
+    await embed(alice, racePage, raceTasks);
+    const version = (await alice.post(`/api/files/${racePage}/versions`, { name: 'Race restore' })).data.version;
+    const liveBefore = connect(server, alice, raceTasks);
+    await liveBefore.synced;
+    liveBefore.document.getArray(ITEMS_FIELD).push([task('Keep this edit')]);
+    await waitFor(() => liveTasks(raceTasks).length === 1);
+    const versionsBefore = (await alice.get(`/api/files/${racePage}/versions`)).data.versions.length;
+
+    const aliceToken = alice.cookie.match(/(?:^|;\s*)titodocs_session=([^;]+)/)?.[1];
+    assert.ok(aliceToken);
+    const aliceTokenHash = hashToken(decodeURIComponent(aliceToken));
+    const aliceRow = server.db.prepare("SELECT id FROM users WHERE username = 'alice'").get() as { id: string };
+    const expires = server.db.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').get(aliceTokenHash) as { expires_at: number };
+
+    const openDirect = server.collab.hocuspocus.openDirectConnection.bind(server.collab.hocuspocus);
+    let release!: () => void;
+    (server.collab.hocuspocus as any).openDirectConnection = async (...args: unknown[]) => {
+      const connection = await (openDirect as any)(...args);
+      const transact = connection.transact.bind(connection);
+      connection.transact = async (callback: (document: any) => void) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        await transact(callback);
+      };
+      return connection;
+    };
+    try {
+      const request = alice.post(`/api/files/${racePage}/versions/${version.id}/restore-components`);
+      await waitFor(() => typeof release === 'function');
+      server.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(aliceTokenHash);
+      release();
+      const response = await request;
+      assert.equal(response.status, 401);
+      assert.equal(liveTasks(raceTasks).length, 1);
+      assert.equal(String(liveTasks(raceTasks)[0]), 'Keep this edit');
+      assert.equal((await alice.get(`/api/files/${racePage}/versions`)).status, 401);
+    } finally {
+      (server.collab.hocuspocus as any).openDirectConnection = openDirect;
+      server.db
+        .prepare('INSERT OR REPLACE INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+        .run(aliceTokenHash, aliceRow.id, Date.now(), expires.expires_at);
+      alice.cookie = `titodocs_session=${aliceToken}`;
+      liveBefore.destroy();
+    }
+    assert.equal((await alice.get(`/api/files/${racePage}/versions`)).data.versions.length, versionsBefore + 1);
+  });
+
+  it('rechecks page and component edit access before applying a restore', async () => {
+    const pageWorkspace = await create(alice, { type: 'workspace', title: 'Page race workspace' });
+    const componentWorkspace = await create(alice, { type: 'workspace', title: 'Component race workspace' });
+    await alice.post(`/api/files/${pageWorkspace}/members`, { username: 'bob', role: 'editor' });
+    await alice.post(`/api/files/${componentWorkspace}/members`, { username: 'bob', role: 'editor' });
+    const racePage = await create(alice, { type: 'page', workspaceId: pageWorkspace, title: 'Shared race page' });
+    const raceTasks = await create(alice, {
+      type: 'component',
+      componentType: 'tasks',
+      workspaceId: componentWorkspace,
+      title: 'Shared race tasks',
+    });
+    await embed(alice, racePage, raceTasks);
+    const version = (await bob.post(`/api/files/${racePage}/versions`, { name: 'Bob race restore' })).data.version;
+    const liveRaceTasks = connect(server, alice, raceTasks);
+    await liveRaceTasks.synced;
+    liveRaceTasks.document.getArray(ITEMS_FIELD).push([task('Keep race edit')]);
+    await waitFor(() => liveTasks(raceTasks).length === 1);
+
+    const bobRow = server.db.prepare("SELECT id FROM users WHERE username = 'bob'").get() as { id: string };
+    const openDirect = server.collab.hocuspocus.openDirectConnection.bind(server.collab.hocuspocus);
+    let release!: () => void;
+    (server.collab.hocuspocus as any).openDirectConnection = async (...args: unknown[]) => {
+      const connection = await (openDirect as any)(...args);
+      const transact = connection.transact.bind(connection);
+      connection.transact = async (callback: (document: any) => void) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        await transact(callback);
+      };
+      return connection;
+    };
+    try {
+      const pageRequest = bob.post(`/api/files/${racePage}/versions/${version.id}/restore-components`);
+      await waitFor(() => typeof release === 'function');
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('viewer', pageWorkspace, bobRow.id);
+      release();
+      const pageResponse = await pageRequest;
+      assert.equal(pageResponse.status, 403);
+
+      release = undefined as unknown as () => void;
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('editor', pageWorkspace, bobRow.id);
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('editor', componentWorkspace, bobRow.id);
+      const componentRequest = bob.post(`/api/files/${racePage}/versions/${version.id}/restore-components`);
+      await waitFor(() => typeof release === 'function');
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('viewer', componentWorkspace, bobRow.id);
+      release();
+      const componentResponse = await componentRequest;
+      assert.equal(componentResponse.status, 403);
+      assert.equal(pageResponse.status, 403);
+      assert.equal(componentResponse.status, 403);
+      assert.equal(liveTasks(raceTasks).length, 1);
+      assert.equal(String(liveTasks(raceTasks)[0]), 'Keep race edit');
+    } finally {
+      (server.collab.hocuspocus as any).openDirectConnection = openDirect;
+      liveRaceTasks.destroy();
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('editor', pageWorkspace, bobRow.id);
+      server.db
+        .prepare('UPDATE file_members SET role = ? WHERE file_id = ? AND user_id = ?')
+        .run('editor', componentWorkspace, bobRow.id);
+    }
   });
 
   it('save and restore components that were empty and unopened', async () => {

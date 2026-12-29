@@ -7,11 +7,13 @@ import {
   badRequest,
   currentUser,
   forbidden,
+  HttpError,
   notFound,
   optionalString,
   requireAuth,
   requireOneOf,
   requireString,
+  sessionFromCookieHeader,
 } from '../http.ts';
 import {
   createFile,
@@ -577,7 +579,27 @@ export function fileRoutes(db: DB, collab: Collab): Router {
 
     let restored = 0;
     for (const { component, state } of entries) {
-      await collab.restoreComponent(component.id, state, toPublicUser(user));
+      await collab.restoreComponent(component.id, state, toPublicUser(user), () => {
+        const session = sessionFromCookieHeader(db, req.headers.cookie);
+        if (!session || session.user.id !== user.id) throw new HttpError(401, 'Please sign in.');
+
+        const currentPage = getFile(db, file.id);
+        const pageRole = currentPage && getRole(db, user.id, currentPage);
+        if (!currentPage || !pageRole) throw notFound('This file does not exist or you do not have access to it.');
+        requireAtLeast(pageRole, 'editor', 'You need edit access to restore versions.');
+        if (currentPage.trashed_at) throw badRequest('Restore this file from the trash first.');
+        requireWorkspaceNotTrashed(currentPage);
+
+        const currentComponent = getFile(db, component.id);
+        const componentRole = currentComponent && getRole(db, user.id, currentComponent);
+        if (!currentComponent || !componentRole) {
+          throw notFound('This component does not exist or you do not have access to it.');
+        }
+        requireAtLeast(componentRole, 'editor', 'You need edit access to restore this component.');
+        if (currentComponent.trashed_at || getAclRoot(db, currentComponent)?.trashed_at) {
+          throw badRequest('Restore the component and workspace before restoring this version.');
+        }
+      });
       restored += 1;
     }
     res.json({ restored, skipped });

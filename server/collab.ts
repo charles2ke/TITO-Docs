@@ -68,7 +68,7 @@ export interface Collab {
   /** Latest state of a collaboration document (live in-memory state when loaded). */
   getState(name: string): Uint8Array | null;
   /** Puts a component's content back to a saved state, for everyone who has it open too. */
-  restoreComponent(fileId: string, state: Uint8Array, user: PublicUser): Promise<void>;
+  restoreComponent(fileId: string, state: Uint8Array, user: PublicUser, authorize?: () => void): Promise<void>;
   broadcast(fileId: string, message: StatelessMessage): void;
   /** Disconnects every client from a file's documents (after deletion or trashing). */
   closeFile(fileId: string): void;
@@ -255,10 +255,13 @@ export function createCollab(db: DB, config: Config): Collab {
 
     getState,
 
-    async restoreComponent(fileId, state, user) {
+    async restoreComponent(fileId, state, user, authorize) {
       const connection = await hocuspocus.openDirectConnection(fileId, { user, sessionHash: '' });
       try {
-        await connection.transact((document) => restoreComponent(document, state));
+        await connection.transact((document) => {
+          authorize?.();
+          restoreComponent(document, state);
+        });
       } finally {
         await connection.disconnect();
       }
