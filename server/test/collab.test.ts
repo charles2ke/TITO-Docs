@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { MessageType, type HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProvider, MessageType } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { commentsUpdateAllowed } from '../comments.ts';
@@ -495,6 +495,68 @@ describe('collaboration', () => {
 
     ownerConnection.destroy();
     revokedConnection.destroy();
+  });
+
+  it('fails closed and logs when a heartbeat session query fails', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const file = await newFile('code');
+    const connection = connect(server, alice, file.id);
+    try {
+      await connection.synced;
+      const prepare = server.db.prepare.bind(server.db);
+      const failure = new Error('SQLITE_IOERR');
+      t.mock.method(server.db, 'prepare', (sql: string) => {
+        if (sql === 'SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?') throw failure;
+        return prepare(sql);
+      });
+      const log = t.mock.method(console, 'error', () => {});
+
+      assert.doesNotThrow(() => t.mock.timers.tick(25_000));
+      await waitFor(() => !connections(file.id).alice);
+      assert.ok(log.mock.calls.some(({ arguments: args }) => {
+        const entry = JSON.parse(args[0]);
+        return entry.level === 'error' && entry.event === 'collab.session_check_failed' &&
+          entry.error.message === failure.message;
+      }));
+      assert.equal((await new Client(server.url).get('/api/health')).status, 200);
+    } finally {
+      connection.destroy();
+    }
+  });
+
+  it('rechecks sessions for another document on an upgraded socket before the heartbeat', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const victim = await Client.register(server.url, 'document-reset-victim');
+    const first = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const second = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const connection = connect(server, victim, first.id);
+    const document = new Y.Doc();
+    let another: HocuspocusProvider | undefined;
+    try {
+      await connection.synced;
+      const socket = connection.provider.configuration.websocketProvider;
+      another = new HocuspocusProvider({ websocketProvider: socket, name: second.id, document });
+      const synced = new Promise<void>((resolve) => another!.on('synced', () => resolve()));
+      another.attach();
+      await synced;
+      assert.equal(connections(second.id)['document-reset-victim'], 'write');
+      another.destroy();
+      await waitFor(() => !connections(second.id)['document-reset-victim']);
+
+      assert.ok(await resetPassword(server.db, 'document-reset-victim'));
+      another = new HocuspocusProvider({ websocketProvider: socket, name: second.id, document });
+      const refused = new Promise<string>((resolve) => {
+        another!.on('authenticationFailed', ({ reason }: { reason: string }) => resolve(reason));
+      });
+      another.attach();
+      assert.equal(await refused, 'unauthorized');
+      assert.equal(connections(first.id)['document-reset-victim'], 'write');
+      assert.equal(connections(second.id)['document-reset-victim'], undefined);
+    } finally {
+      another?.destroy();
+      document.destroy();
+      connection.destroy();
+    }
   });
 
   it('disconnects collaboration sockets after an admin password reset', async () => {

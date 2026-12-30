@@ -136,7 +136,7 @@ Set these environment variables to configure the server:
 | `DATA_DIR` | `./data` (`/data` in Docker) | Where the SQLite database (`titodocs.db`) and uploaded images (`uploads/`) are kept. |
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to stop new sign-ups. |
 | `SECURE_COOKIES` | `false` | Set to `true` when the site is served over HTTPS. |
-| `TRUST_PROXY` | `false` | Set to `true` behind one reverse proxy. The proxy must overwrite or append trusted `X-Forwarded-For` and `X-Forwarded-Host` values; the server trusts only the nearest hop. |
+| `TRUST_PROXY` | `false` | Set to `true` only behind one reverse proxy, with backend access restricted to that proxy. The proxy must overwrite or append trusted `X-Forwarded-For` and `X-Forwarded-Host` values; the server trusts only the nearest hop. |
 | `ALLOWED_ORIGINS` | (none) | Comma-separated extra origins that may change data and open live-editing connections. |
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
@@ -186,7 +186,7 @@ data available to that account.
 
 **Behind a reverse proxy:**
 - Forward WebSocket upgrades on `/collab`, which live editing uses.
-- Set `TRUST_PROXY=true` when there is one reverse proxy, and set `SECURE_COOKIES=true` for HTTPS. Ensure that proxy sanitizes or appends the forwarded headers rather than passing untrusted values through.
+- Set `TRUST_PROXY=true` only when there is one reverse proxy and backend access is restricted to that proxy (for example, through a firewall or private container network). Do not expose the backend port directly to clients: they could spoof forwarded headers and evade address-based login limits. Set `SECURE_COOKIES=true` for HTTPS. Ensure that proxy sanitizes or appends the forwarded headers rather than passing untrusted values through.
 - Requests that change data must come from the server's own origin. If the browser sees a different host name than the server does, add the public origin to `ALLOWED_ORIGINS`.
 
 **Backups.** Everything is in the data directory. Stop the server before copying it: SQLite runs in WAL mode, so a copy taken while the server is running may be inconsistent.

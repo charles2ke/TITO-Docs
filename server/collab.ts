@@ -192,7 +192,19 @@ export function createCollab(db: DB, config: Config): Collab {
     sockets.add(ws);
     sessionSockets.set(sessionHash, sockets);
     const heartbeat = setInterval(() => {
-      if (!hasActiveSession(sessionHash)) {
+      try {
+        if (!hasActiveSession(sessionHash)) {
+          ws.terminate();
+          return;
+        }
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'collab.session_check_failed',
+            error: error instanceof Error ? { name: error.name, message: error.message } : { message: String(error) },
+          }),
+        );
         ws.terminate();
         return;
       }

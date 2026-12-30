@@ -52,7 +52,7 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
   app.use('/api/uploads', uploads.api);
   app.use('/api', express.json({ limit: '1mb' }));
   app.get('/api/health', (_req, res) => {
-    db.prepare('SELECT 1').get();
+    db.prepare('SELECT 1 FROM sessions LIMIT 1').get();
     res.json({ ok: true });
   });
   app.use('/api/auth', authRoutes(db, config, collab));

@@ -28,6 +28,20 @@ describe('health', () => {
     assert.equal(response.status, 200);
     assert.deepEqual(response.data, { ok: true });
   });
+
+  it('accepts an empty sessions table but fails when it is unavailable', async () => {
+    const backend = await startTestServer();
+    try {
+      const client = new Client(backend.url);
+      assert.equal((await client.get('/api/health')).status, 200);
+      backend.db.exec('DROP TABLE sessions');
+      const response = await client.get('/api/health');
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.data, { error: 'Something went wrong.' });
+    } finally {
+      await backend.stop();
+    }
+  });
 });
 
 describe('proxy origin checks', () => {
