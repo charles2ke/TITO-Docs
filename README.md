@@ -1,5 +1,7 @@
 # TitoDocs
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 TitoDocs is a self-hosted editor that people use together in real time. It has three kinds of files:
 
 - **Documents**, like Google Docs and Microsoft Word.
