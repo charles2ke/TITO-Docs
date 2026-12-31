@@ -58,7 +58,7 @@ export function sessionFromCookieHeader(
     .get(tokenHash) as { user_id: string; expires_at: number } | undefined;
   if (!session || session.expires_at < Date.now()) return undefined;
   const user = getUserById(db, session.user_id);
-  return user ? { user, tokenHash } : undefined;
+  return user && !user.disabled_at ? { user, tokenHash } : undefined;
 }
 
 export function startSession(db: DB, config: Config, res: Response, userId: string): void {
@@ -106,6 +106,12 @@ export const authenticate =
 
 export const requireAuth: RequestHandler = (req, _res, next) => {
   if (!req.user) return next(new HttpError(401, 'Please sign in.'));
+  next();
+};
+
+export const requireAdmin: RequestHandler = (req, _res, next) => {
+  if (!req.user) return next(new HttpError(401, 'Please sign in.'));
+  if (!req.user.is_admin) return next(forbidden('Only server admins can do that.'));
   next();
 };
 

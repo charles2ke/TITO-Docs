@@ -32,6 +32,8 @@ export const CODE_FIELD = 'content';
 export const META_FIELD = 'meta';
 /** Yjs array holding structured Loop component items. */
 export const ITEMS_FIELD = 'items';
+/** Yjs array holding the columns of a database component. */
+export const FIELDS_FIELD = 'fields';
 /** Yjs map holding comment threads (in the `<fileId>:comments` document). */
 export const THREADS_FIELD = 'threads';
 
@@ -43,6 +45,21 @@ export interface PublicUser {
   username: string;
   displayName: string;
   color: string;
+}
+
+export interface CurrentUser extends PublicUser {
+  email: string | null;
+  admin: boolean;
+}
+
+export interface AdminUser extends CurrentUser {
+  createdAt: number;
+  disabled: boolean;
+  /** When they last signed in, if they still have a session. */
+  lastSignIn: number | null;
+  files: number;
+  /** Bytes used by their files, version history and uploaded images. */
+  storage: number;
 }
 
 export interface FileMeta {
@@ -95,6 +112,17 @@ export interface VersionMeta {
 
 export interface SearchResult extends FileMeta {
   snippet: string | null;
+  /** For a component: a page that shows it. */
+  page?: Pick<FileMeta, 'id' | 'type' | 'title' | 'workspaceId'>;
+}
+
+/** A Loop component's content as saved with a version of a page. */
+export interface VersionComponent {
+  id: string;
+  type: ComponentType;
+  title: string;
+  /** Yjs state, base64 encoded. */
+  state: string;
 }
 
 /** Stateless messages broadcast by the server over a collaboration document. */

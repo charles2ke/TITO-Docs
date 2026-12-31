@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { AuthPage } from './pages/AuthPage';
+import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordReset';
 import { FileGate, NotFound } from './pages/FileGate';
 import { Home } from './pages/Home';
 import { AuthProvider, RequireAuth } from './auth';
@@ -14,6 +15,7 @@ import { ThemeProvider } from './theme';
 const DocPage = lazy(() => import('./docs/DocPage'));
 const CodePage = lazy(() => import('./code/CodePage'));
 const WorkspacePage = lazy(() => import('./loop/WorkspacePage'));
+const AdminPage = lazy(() => import('./pages/AdminPage'));
 const ComponentPage = lazy(() => import('./loop/ComponentPage'));
 
 /** `/f/:id` opens any file in the right editor. */
@@ -29,6 +31,8 @@ function Preload() {
     const timer = setTimeout(() => {
       void import('./docs/DocPage');
       void import('./code/CodePage');
+      void import('./loop/WorkspacePage');
+      void import('./loop/ComponentPage');
     }, 1500);
     return () => clearTimeout(timer);
   }, []);
@@ -51,7 +55,10 @@ export function App() {
                 <Routes>
                   <Route path="/login" element={<AuthPage mode="login" />} />
                   <Route path="/register" element={<AuthPage mode="register" />} />
+                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                  <Route path="/reset-password" element={<ResetPasswordPage />} />
                   <Route element={<RequireAuth />}>
+                    <Route path="/admin" element={<AdminPage />} />
                     <Route
                       path="/"
                       element={

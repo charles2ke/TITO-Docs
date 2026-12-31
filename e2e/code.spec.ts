@@ -20,6 +20,60 @@ test('opens a Python script with syntax highlighting', async ({ page }) => {
   await snap(page, 'code-python');
 });
 
+test('cache write failures do not discard successful network responses', async ({ page, context }) => {
+  await newCodeFile(page, 'Text file');
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  const worker = context.serviceWorkers()[0];
+  if (!worker) throw new Error('Service worker did not start');
+
+  await worker.evaluate(() => {
+    const original = Cache.prototype.put;
+    const state = globalThis as typeof globalThis & { restoreCachePut?: () => void; failedCacheWrites?: number };
+    state.failedCacheWrites = 0;
+    state.restoreCachePut = () => {
+      Cache.prototype.put = original;
+    };
+    Cache.prototype.put = function () {
+      state.failedCacheWrites!++;
+      return Promise.reject(new DOMException('Cache storage is full', 'QuotaExceededError'));
+    };
+  });
+
+  try {
+    await page.goto('/');
+    await expect(page).toHaveURL(/\/$/);
+
+    const assetUrl = await page.evaluate(() =>
+      performance.getEntriesByType('resource')
+        .map((entry) => entry.name)
+        .find((url) => new URL(url).pathname.startsWith('/assets/')),
+    );
+    if (!assetUrl) throw new Error('No loaded app asset found');
+
+    await page.evaluate(async (url) => {
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        await cache.delete(url);
+      }
+    }, assetUrl);
+
+    const responses = await page.evaluate(async (url) => {
+      const asset = await fetch(url);
+      const shell = await fetch('/theme-init.js');
+      return { asset: asset.status, shell: shell.status };
+    }, assetUrl);
+    expect(responses.asset).toBe(200);
+    expect(responses.shell).toBe(200);
+    expect(await worker.evaluate(() =>
+      (globalThis as typeof globalThis & { failedCacheWrites?: number }).failedCacheWrites,
+    )).toBeGreaterThanOrEqual(3);
+  } finally {
+    await worker.evaluate(() => {
+      (globalThis as typeof globalThis & { restoreCachePut?: () => void }).restoreCachePut?.();
+    });
+  }
+});
+
 test('edits text with Notepad++ style line tools, search and tabs', async ({ page }) => {
   await newCodeFile(page, 'Text file');
   const name = page.getByRole('textbox', { name: 'File name' });

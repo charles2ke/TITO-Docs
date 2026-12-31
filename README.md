@@ -68,6 +68,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - Insert them from the `/` menu or the Insert menu.
   - Each component has its own link, so people can open just the component. Their changes show up live on the page.
   - Components made on a page share the workspace's access. Components made on their own are private until shared.
+  - Search finds what's in the components of your pages. Page downloads include it, and so does a page's version history: restoring a version also restores the components on it that you can edit.
 - **Phones:** on small screens the page tree moves into a drawer.
 
 ### Everywhere
@@ -75,6 +76,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
 ![The home page, with templates and recent files. One file is starred, and one was shared by another person.](docs/screenshots/home.png)
 
 - **Real-time collaboration:** live cursors with names, and the avatars of everyone in the file.
+- **Offline editing:** files you've opened stay available without a connection, and your changes are merged with everyone else's when you're back online. Starting the app offline needs HTTPS (or localhost), because browsers only allow it there.
 - **Sharing:** invite people as viewers, commenters or editors, or turn on link sharing for everyone signed in. Access changes apply to files that are already open, right away.
 - **Home:** your recent files, your own files, files shared with you, starred files and the trash, with search by name and content.
 - **AI assistant** (when the server has an AI provider set up, see [AI providers](#ai-providers)): in documents (**Tools > AI assistant…**) and workspace pages (**More options > AI assistant…**), or type `/ai`. Pick OpenAI, Anthropic Claude, Google Gemini or Microsoft 365 Copilot, then:
@@ -83,7 +85,7 @@ Everyone who opens a file edits the same copy, sees the others' cursors, and cha
   - **Update:** improve the writing, fix spelling and grammar, make it shorter or longer, translate it, or change it as you describe.
 
   It works on the selected text, or on the whole document when nothing is selected. Replace the selection with the reply, insert it below or copy it.
-- **Accounts and settings:** accounts with a username and password, a light, dark or system theme, and a keyboard shortcuts list.
+- **Accounts and settings:** accounts with a username and password, password resets by email or a link from an admin, an admin screen (accounts, storage, disabling), a light, dark or system theme, and a keyboard shortcuts list.
 
 ## Running it
 
@@ -117,7 +119,12 @@ The container runs as the unprivileged `node` user and keeps its data in the `/d
 
 ### Resetting a password
 
-There's no admin screen. If someone forgets their password, run this on the server, with the same `DATA_DIR` as the server:
+People can reset a forgotten password themselves in two ways:
+
+- **By email**, if they saved an email address in their profile and the server can send email (`SMTP_URL`, `MAIL_FROM` and `PUBLIC_URL` below). The address isn't checked when it's saved, so a typo sends reset links to someone else.
+- **With a link from an admin**, made on the admin screen. It works once, for 24 hours.
+
+You can also do it on the server, with the same `DATA_DIR` as the server:
 
 ```sh
 npm run reset-password -- <username>
@@ -126,6 +133,16 @@ docker exec titodocs node server/reset-password.ts <username>
 ```
 
 It prints a new random password and signs the account out everywhere. Pages they already have open keep their live connection until it reconnects. They can then choose a new password in their settings.
+
+### Admins
+
+The admin screen (in the account menu) lists accounts with their files and storage. Admins can make reset links, disable and enable accounts, and make others admins. Make the first admin from the command line, once they have an account:
+
+```sh
+npm run make-admin -- <username>
+# or, with Docker:
+docker exec titodocs node server/make-admin.ts <username>
+```
 
 ### Configuration
 
@@ -141,6 +158,9 @@ Set these environment variables to configure the server:
 | `TRUST_PROXY` | `false` | Set to `true` behind a reverse proxy. Rate limits then use the client address from `X-Forwarded-For`, and the same-origin check uses `X-Forwarded-Host`. |
 | `ALLOWED_ORIGINS` | (none) | Comma-separated extra origins that may change data and open live-editing connections. |
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
+| `SMTP_URL` | (none) | Mail server for password resets, such as `smtps://mail.example.com`, with a URL-encoded username and password before the host if it needs them. |
+| `MAIL_FROM` | (none) | Sender of those emails. Needed with `SMTP_URL`. |
+| `PUBLIC_URL` | (none) | The site's address for links in emails, such as `https://docs.example.com`. Needed with `SMTP_URL`. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
 
 ### AI providers
@@ -180,6 +200,7 @@ data available to that account.
 - 10 sign-in attempts per user and address every 15 minutes.
 - 30 sign-in attempts per address every 15 minutes, across all users.
 - 20 sign-ups per address per hour.
+- 60 authenticated upload attempts per user and 180 per address per hour, including rejected uploads.
 - `AI_REQUESTS_PER_HOUR` AI requests per user (100 by default).
 
 **Behind a reverse proxy:**
@@ -230,18 +251,22 @@ On every pull request, CI:
 - The Markdown preview doesn't scroll along with the editor, and images in it load from wherever they're hosted, so an image someone adds can tell its host when the file is viewed.
 
 **Workspaces**
-- Components aren't included in version history, search or downloads.
-- Dragging a block re-creates it, so text someone else types into that block at the same moment is lost.
+- Downloads show a link in place of a component that can't be opened, for example because the reader has no access to it. Versions saved before components were included in version history show links too, and restoring one leaves the components as they are.
+- Text that someone types into a block while you drag it moves along with it. Some rarer cases don't work out: undoing the drag removes what others have typed in the block since, formatting that others applied at the same moment can be lost, and text they deleted can come back. When two people drag the same block at once, you may end up with two copies. Moving blocks by cutting and pasting still re-creates them.
 
 **AI assistant**
 - The server tests and end-to-end tests use stand-ins for the providers' APIs. The assistant hasn't been tried with real OpenAI, Anthropic, Gemini or Microsoft 365 Copilot accounts, and the default model names may need changing as providers retire models.
 - The Microsoft 365 Copilot Chat API is in beta and may change. The users in `M365_ALLOWED_USER_IDS` share the one configured Microsoft 365 account.
 - Replies arrive all at once, not word by word, and the assistant doesn't see comments, components or images.
 
+**Offline editing**
+- Only files you've opened before on that device are available offline. Creating, renaming, sharing and searching files, uploading images and the AI assistant need a connection.
+- Edits you made offline are discarded if your access was lowered in the meantime. The app tells you when that happens.
+- Offline copies are stored unencrypted in the browser until you sign out, and browsers may clear them when space runs out.
+
 **Collaboration**
 - An edit made at the very moment someone's access is lowered is not saved.
 - Selecting text in read-only files depends on internals of `prosemirror-view`.
-- There's no admin screen, and people can't reset a forgotten password themselves: the server admin resets it from the command line (see [Resetting a password](#resetting-a-password)).
 
 **Testing**
 - Tested in Chromium only: on desktop, and in a phone-sized window for workspaces.

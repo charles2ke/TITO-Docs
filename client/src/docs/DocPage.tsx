@@ -9,7 +9,7 @@ import { Ban, Eye, MessageSquare, MessageSquareText } from 'lucide-react';
 import { canComment, canEdit, commentsDocName, META_FIELD, RICH_FIELD, THREADS_FIELD, type FileMeta } from '@shared/types';
 import { api, errorMessage } from '../api';
 import { useUser } from '../auth';
-import { toAwarenessUser, usePresence, useRoom, useRoomStatus, whenSynced, type Room } from '../collab';
+import { toAwarenessUser, usePresence, useRoom, useRoomStatus, whenLoaded, type Room } from '../collab';
 import { AppHeader } from '../components/AppHeader';
 import { ConfirmDialog, PromptDialog } from '../components/Dialog';
 import { MenuBar } from '../components/Menu';
@@ -194,7 +194,7 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
   // Wait for the server's copy before editing; a new file's template or imported content is added then.
   useEffect(() => {
     let cancelled = false;
-    void whenSynced(room).then(() => {
+    void whenLoaded(room).then(() => {
       if (cancelled || editor.isDestroyed) return;
       const initial = canEdit(file.role) && !file.trashedAt ? takeInitialContent(file.id) : null;
       if (initial && room.doc.getXmlFragment(RICH_FIELD).length === 0) {
@@ -251,11 +251,11 @@ function DocEditor({ state, file, room, commentsRoom }: DocEditorProps) {
   }, [painter, editor]);
 
   useEffect(() => {
-    if (!status.unsynced) return;
+    if (!status.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [status.unsynced]);
+  }, [status.atRisk]);
 
   // Show the comments when the document has some (once: closing the panel keeps it closed).
   const commentsShown = useRef(false);

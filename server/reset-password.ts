@@ -17,6 +17,7 @@ export async function resetPassword(db: DB, username: string): Promise<string | 
   transaction(db, () => {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, user.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);
   });
   return password;
 }

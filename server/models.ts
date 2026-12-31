@@ -4,6 +4,7 @@ import {
   LINK_ROLE,
   ROLE_RANK,
   type ComponentType,
+  type CurrentUser,
   type FileMeta,
   type FileType,
   type LinkAccess,
@@ -21,6 +22,9 @@ export interface UserRow {
   password_hash: string;
   color: string;
   created_at: number;
+  email: string | null;
+  is_admin: number;
+  disabled_at: number | null;
 }
 
 export interface FileRow {
@@ -49,6 +53,13 @@ export const toPublicUser = (user: UserRow): PublicUser => ({
   color: user.color,
 });
 
+/** What people see about their own account. */
+export const toCurrentUser = (user: UserRow): CurrentUser => ({
+  ...toPublicUser(user),
+  email: user.email,
+  admin: !!user.is_admin,
+});
+
 // ---------------------------------------------------------------- users
 
 export const getUserById = (db: DB, id: string): UserRow | undefined =>
@@ -72,7 +83,8 @@ export function searchUsers(db: DB, query: string, limit = 10): PublicUser[] {
   const like = `%${escapeLike(query)}%`;
   const rows = db
     .prepare(
-      `SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\'
+      `SELECT * FROM users
+       WHERE disabled_at IS NULL AND (username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\')
        ORDER BY display_name COLLATE NOCASE LIMIT ?`,
     )
     .all(like, like, limit) as unknown as UserRow[];

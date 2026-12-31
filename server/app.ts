@@ -4,6 +4,7 @@ import type { Collab } from './collab.ts';
 import type { Config } from './config.ts';
 import type { DB } from './db.ts';
 import { authenticate, errorHandler, notFound, originGuard } from './http.ts';
+import { adminRoutes } from './routes/admin.ts';
 import { aiRoutes } from './routes/ai.ts';
 import { authRoutes } from './routes/auth.ts';
 import { fileRoutes } from './routes/files.ts';
@@ -51,10 +52,12 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
   app.use('/api', originGuard(config));
   app.use('/api/uploads', uploads.api);
   app.use('/api', express.json({ limit: '1mb' }));
+  app.use('/api', authenticate(db));
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
   app.use('/api/auth', authRoutes(db, config, collab));
+  app.use('/api/admin', adminRoutes(db, collab));
   app.use('/api/files', fileRoutes(db, collab));
   app.use('/api/users', userRoutes(db));
   app.use('/api/ai', aiRoutes(new AiService(config.ai), config.ai));

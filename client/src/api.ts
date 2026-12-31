@@ -1,7 +1,9 @@
 import type {
+  AdminUser,
   AiProviderInfo,
   AiRequest,
   ComponentType,
+  CurrentUser,
   FileDetails,
   FileMeta,
   FileType,
@@ -11,8 +13,13 @@ import type {
   PublicUser,
   SearchResult,
   SharingInfo,
+  VersionComponent,
   VersionMeta,
 } from '@shared/types';
+import { forgetFile, recallResponse, rememberResponse } from './lib/offline';
+
+/** The `status` of an error for a request that never reached the server. */
+export const OFFLINE = 0;
 
 export class ApiError extends Error {
   status: number;
@@ -24,12 +31,22 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    const stored = method === 'GET' ? await recallResponse<T>(path) : undefined;
+    if (stored) return stored;
+    throw new ApiError(OFFLINE, "Couldn't reach the server. Check your connection and try again.");
+  }
+  // A proxy that can't reach TitoDocs is as good as no connection.
+  const stored = response.status >= 502 && response.status <= 504 && method === 'GET' ? await recallResponse<T>(path) : undefined;
+  if (stored) return stored;
   if (!response.ok) {
     let message = response.statusText || 'Request failed';
     try {
@@ -37,9 +54,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     } catch {
       // Not JSON (e.g. a proxy error page).
     }
+    const file = response.status === 404 && method === 'GET' && /^\/files\/([^/?]+)$/.exec(path);
+    if (file) void forgetFile(file[1]!);
     throw new ApiError(response.status, message);
   }
-  return (await response.json()) as T;
+  const result = (await response.json()) as T;
+  if (method === 'GET') rememberResponse(path, result);
+  return result;
 }
 
 export interface NewFileInput {
@@ -68,17 +89,28 @@ const query = (params: Record<string, string | undefined>): string => {
 };
 
 export const api = {
-  config: () => request<{ allowRegistration: boolean }>('GET', '/auth/config'),
-  me: () => request<{ user: PublicUser | null }>('GET', '/auth/me'),
+  config: () => request<{ allowRegistration: boolean; emailReset: boolean; publicUrl: string | null }>('GET', '/auth/config'),
+  me: () => request<{ user: CurrentUser | null }>('GET', '/auth/me'),
   login: (username: string, password: string) =>
-    request<{ user: PublicUser }>('POST', '/auth/login', { username, password }),
+    request<{ user: CurrentUser }>('POST', '/auth/login', { username, password }),
   register: (username: string, password: string, displayName: string) =>
-    request<{ user: PublicUser }>('POST', '/auth/register', { username, password, displayName }),
+    request<{ user: CurrentUser }>('POST', '/auth/register', { username, password, displayName }),
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   updateProfile: (patch: { displayName?: string; color?: string }) =>
-    request<{ user: PublicUser }>('PATCH', '/auth/me', patch),
+    request<{ user: CurrentUser }>('PATCH', '/auth/me', patch),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),
+  changeEmail: (email: string, password: string) =>
+    request<{ user: CurrentUser }>('PUT', '/auth/email', { email, password }),
+  forgotPassword: (account: string) => request<{ ok: true }>('POST', '/auth/forgot', { account }),
+  checkResetToken: (token: string) => request<{ username: string }>('POST', '/auth/reset/check', { token }),
+  resetPassword: (token: string, password: string) =>
+    request<{ username: string }>('POST', '/auth/reset', { token, password }),
+
+  adminUsers: () => request<{ users: AdminUser[] }>('GET', '/admin/users'),
+  adminUpdateUser: (id: string, patch: { disabled?: boolean; admin?: boolean }) =>
+    request<{ users: AdminUser[] }>('PATCH', `/admin/users/${id}`, patch),
+  adminResetLink: (id: string) => request<{ token: string }>('POST', `/admin/users/${id}/reset`),
 
   listFiles: (view: FileView, type?: FileType) => request<{ files: FileMeta[] }>('GET', `/files${query({ view, type })}`),
   search: (q: string, type?: FileType) => request<{ files: SearchResult[] }>('GET', `/files${query({ q, type })}`),
@@ -105,6 +137,10 @@ export const api = {
   saveVersion: (id: string, name?: string) => request<{ version: VersionMeta }>('POST', `/files/${id}/versions`, { name }),
   renameVersion: (id: string, versionId: string, name: string | null) =>
     request<{ versions: VersionMeta[] }>('PATCH', `/files/${id}/versions/${versionId}`, { name }),
+  versionComponents: (id: string, versionId: string) =>
+    request<{ components: VersionComponent[] }>('GET', `/files/${id}/versions/${versionId}/components`),
+  restoreVersionComponents: (id: string, versionId: string) =>
+    request<{ restored: number; skipped: number }>('POST', `/files/${id}/versions/${versionId}/restore-components`),
   async versionState(id: string, versionId: string): Promise<Uint8Array> {
     const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin' });
     if (!response.ok) throw new ApiError(response.status, 'Could not load this version.');

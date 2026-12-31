@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { CircleAlert, Ellipsis, ExternalLink, Link2, Lock, Trash2 } from 'lucide-react';
 import { canEdit, type ComponentType, type FileMeta } from '@shared/types';
 import { api } from '../api';
-import { usePresence, useRoom, useRoomStatus, whenSynced, type Room } from '../collab';
+import { usePresence, useRoom, useRoomStatus, whenLoaded, type Room } from '../collab';
 import { TitleInput } from '../components/AppHeader';
 import { Dropdown, separator } from '../components/Menu';
 import { useToast } from '../components/Toast';
@@ -32,18 +32,18 @@ export function useComponentRoom(state: FileState) {
   useEffect(() => {
     if (!room) return;
     let cancelled = false;
-    void whenSynced(room).then(() => !cancelled && setLoaded(true));
+    void whenLoaded(room).then(() => !cancelled && setLoaded(true));
     return () => {
       cancelled = true;
     };
   }, [room]);
 
   useEffect(() => {
-    if (!status.unsynced) return;
+    if (!status.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [status.unsynced]);
+  }, [status.atRisk]);
 
   // A component of a trashed workspace is read-only, like the workspace's pages.
   const trashed = !!(file?.trashedAt || state.workspace?.trashedAt);

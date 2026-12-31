@@ -5,6 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../server/index.ts';
+import { createUser } from '../server/models.ts';
+import { hashPassword } from '../server/security.ts';
+import { makeAdmin } from '../server/make-admin.ts';
 
 /**
  * A stand-in for an OpenAI-compatible API, so the AI assistant can be tested without a key. Text sent
@@ -40,6 +43,9 @@ const running = await startServer({
   },
   frontend: 'static',
 });
+// Only the command line can make the first admin, so this account is set up here instead of in auth.setup.ts.
+createUser(running.db, { username: 'ada', displayName: 'Ada Admin', passwordHash: await hashPassword('admin-pass-123'), color: '#1c7ed6' });
+makeAdmin(running.db, 'ada');
 console.log(`TitoDocs (e2e) is running at ${running.url}`);
 
 const stop = async () => {

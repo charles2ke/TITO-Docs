@@ -12,9 +12,9 @@ import { Spinner } from './ui';
 interface VersionHistoryProps {
   file: FileMeta;
   /** Shows the content of a version (a Yjs document holding the file's saved state). */
-  renderPreview: (doc: Y.Doc) => ReactNode;
+  renderPreview: (doc: Y.Doc, versionId: string) => ReactNode;
   /** Replaces the live content with the version's. A "Before restoring" version is saved first. */
-  onRestore: (doc: Y.Doc) => void | Promise<void>;
+  onRestore: (doc: Y.Doc, versionId: string) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -91,7 +91,7 @@ export function VersionHistory({ file, renderPreview, onRestore, onClose }: Vers
     if (!current || !preview || !('doc' in preview)) return;
     try {
       await api.saveVersion(file.id, `Before restoring “${versionTitle(current)}”`);
-      await onRestore(preview.doc);
+      await onRestore(preview.doc, preview.id);
       toast.show(`Restored “${versionTitle(current)}”`, { kind: 'success' });
       onClose();
     } catch (caught) {
@@ -152,7 +152,7 @@ export function VersionHistory({ file, renderPreview, onRestore, onClose }: Vers
           ) : 'error' in preview ? (
             <p className="form-error">{preview.error}</p>
           ) : (
-            renderPreview(preview.doc)
+            renderPreview(preview.doc, preview.id)
           )}
         </div>
         <aside className="version-list" aria-label="Versions">

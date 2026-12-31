@@ -33,9 +33,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { canComment, canEdit, RICH_FIELD, THREADS_FIELD, type ComponentType, type FileMeta } from '@shared/types';
-import { api } from '../api';
+import { api, errorMessage } from '../api';
 import { useUser } from '../auth';
-import { toAwarenessUser, useRoomStatus, whenSynced, type Room } from '../collab';
+import { toAwarenessUser, useRoomStatus, whenLoaded, type Room } from '../collab';
 import { PromptDialog } from '../components/Dialog';
 import { Dropdown, separator, type MenuEntry } from '../components/Menu';
 import { ShortcutsDialog, type ShortcutGroup } from '../components/ShortcutsDialog';
@@ -60,9 +60,10 @@ import { useLiveFile, type FileState } from '../lib/useFile';
 import { absoluteUrl, downloadBlob, escapeHtml, fileUrl, formatTime, isMac, keyName, safeFileName, shortcut } from '../lib/util';
 import { TrashedBanner } from '../pages/FileGate';
 import { COMPONENT_ORDER, COMPONENT_TYPES } from './componentTypes';
+import { contentToHtml, expandComponents, loadComponents, savedComponents, type ComponentContents } from './componentContent';
 import { clearFresh, isFresh, LoopContext, markFresh, type LoopEnv } from './context';
 import { EmojiPicker } from './EmojiPicker';
-import { componentLink, LoopComponent } from './LoopComponentNode';
+import { LoopComponent } from './LoopComponentNode';
 import { ancestors } from './tree';
 
 const DEFAULT_TITLE = 'Untitled page';
@@ -152,17 +153,10 @@ function loopSlashItems({ insertComponent, startSubpage }: LoopActions): SlashIt
 type PageDialog = 'link' | 'shortcuts' | 'versions' | 'subpage' | 'ai';
 type DownloadFormat = 'md' | 'html' | 'txt' | 'pdf';
 
-/** A page for the PDF download: its title, then its content with links in place of Loop components. */
-function pdfContent(title: string, doc: JSONContent): JSONContent {
-  const replace = (node: JSONContent): JSONContent => {
-    if (node.type === 'loopComponent') {
-      const { href, label } = componentLink(node.attrs);
-      return { type: 'paragraph', content: [{ type: 'text', text: label, marks: [{ type: 'link', attrs: { href } }] }] };
-    }
-    return node.content ? { ...node, content: node.content.map(replace) } : node;
-  };
+/** A page for the PDF download: its title, then its content. */
+function withTitle(title: string, doc: JSONContent): JSONContent {
   const heading: JSONContent[] = title ? [{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: title }] }] : [];
-  return { ...doc, content: [...heading, ...(doc.content ?? []).map(replace)] };
+  return { ...doc, content: [...heading, ...(doc.content ?? [])] };
 }
 
 export interface PageEditorProps {
@@ -279,7 +273,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   // Wait for the server's copy before editing; a new page's starter content is added then.
   useEffect(() => {
     let cancelled = false;
-    void whenSynced(room).then(() => {
+    void whenLoaded(room).then(() => {
       if (cancelled || editor.isDestroyed) return;
       const initial = canEdit(file.role) && !file.trashedAt ? takeInitialContent(file.id) : null;
       if (initial?.kind === 'html' && room.doc.getXmlFragment(RICH_FIELD).length === 0) applyInitialContent(editor, initial.html);
@@ -291,11 +285,11 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
   }, [room, editor, file.id, file.role, file.trashedAt]);
 
   useEffect(() => {
-    if (!status.unsynced) return;
+    if (!status.atRisk) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [status.unsynced]);
+  }, [status.atRisk]);
 
   // Show the comments when the page has some (once: closing the panel keeps it closed).
   const commentsShown = useRef(false);
@@ -352,19 +346,23 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
 
   const download = async (format: DownloadFormat) => {
     try {
+      const { contents, missing } = await loadComponents(editor.state.doc);
+      const content = expandComponents(editor.getJSON(), contents);
+      if (missing) toast.show(`${missing === 1 ? 'A component' : `${missing} components`} could not be opened, so the download links to ${missing === 1 ? 'it' : 'them'} instead.`);
       if (format === 'pdf') {
         const { exportPdf } = await import('../docs/pdf');
-        const { blob, warning } = await exportPdf(pdfContent(file.title, editor.getJSON()), file.title, DEFAULT_PAGE_SETUP);
+        const { blob, warning } = await exportPdf(withTitle(file.title, content), file.title, DEFAULT_PAGE_SETUP);
         downloadBlob(blob, `${safeFileName(file.title)}.pdf`);
         if (warning) toast.show(warning, { action: { label: 'Print', onClick: print } });
         return;
       }
       const exporters = await import('../docs/exporters');
-      const html = `<h1>${escapeHtml(file.title)}</h1>${editor.getHTML()}`;
+      const { node, html: body } = contentToHtml(editor, content);
+      const html = `<h1>${escapeHtml(file.title)}</h1>${body}`;
       let blob: Blob;
       if (format === 'html') blob = await exporters.exportHtml(html, file.title, { ...DEFAULT_PAGE_SETUP, pageless: true });
       else if (format === 'md') blob = new Blob([exporters.exportMarkdown(html)], { type: 'text/markdown;charset=utf-8' });
-      else blob = new Blob([`${file.title}\n\n${exporters.exportText(editor.state.doc)}`], { type: 'text/plain;charset=utf-8' });
+      else blob = new Blob([`${file.title}\n\n${exporters.exportText(node)}`], { type: 'text/plain;charset=utf-8' });
       downloadBlob(blob, `${safeFileName(file.title)}.${format}`);
     } catch (error) {
       toast.error(error);
@@ -410,10 +408,19 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
     toast.show(`Added the subpage “${page.title}”`, { kind: 'success', action: { label: 'Open', onClick: () => navigate(fileUrl(page)) } });
   };
 
-  const restoreVersion = (doc: Y.Doc) => {
+  const restoreVersion = async (doc: Y.Doc, versionId: string) => {
+    const { restored, skipped } = await api.restoreVersionComponents(file.id, versionId);
     const content = richContent(doc);
     if (content) editor.commands.setContent(content);
     else editor.commands.clearContent();
+    const restoredText = restored ? `${restored} component${restored === 1 ? ' was' : 's were'} restored.` : '';
+    const skippedText = skipped === 1
+      ? 'A component was not restored because it is unavailable or read-only.'
+      : skipped
+        ? `${skipped} components were not restored because they are unavailable or read-only.`
+        : '';
+    const message = [restoredText, skippedText].filter(Boolean).join(' ');
+    if (message) toast.show(message, { kind: skipped ? 'error' : 'success' });
   };
 
   // Shortcuts that work anywhere on the page (the editor handles text formatting itself).
@@ -663,7 +670,7 @@ export function PageEditor({ state, file, workspace, pages, room, commentsRoom, 
       )}
       {dialog === 'ai' && <AiDialog editor={editor} onClose={closeDialog} />}
       {dialog === 'versions' && (
-        <VersionHistory file={file} renderPreview={(doc) => <PagePreview doc={doc} />} onRestore={restoreVersion} onClose={closeDialog} />
+        <VersionHistory file={file} renderPreview={(doc, versionId) => <PagePreview key={versionId} fileId={file.id} versionId={versionId} doc={doc} />} onRestore={restoreVersion} onClose={closeDialog} />
       )}
     </>
   );
@@ -773,14 +780,31 @@ function PageTitle({ title, editable, autoFocus, onRename, onFocused, onEnter }:
 
 // ------------------------------------------------------------------ versions
 
-/** A saved version of a page. Loop components are shown as links: their content is not part of the page's versions. */
-function PagePreview({ doc }: { doc: Y.Doc }) {
-  const content = useMemo(() => richContent(doc), [doc]);
+/** A saved version of a page, with its components as they were. Components saved before versions covered them show as links. */
+function PagePreview({ fileId, versionId, doc }: { fileId: string; versionId: string; doc: Y.Doc }) {
+  const [components, setComponents] = useState<ComponentContents | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    api.versionComponents(fileId, versionId).then(
+      ({ components: saved }) => !cancelled && setComponents(savedComponents(saved)),
+      (caught) => !cancelled && setError(errorMessage(caught)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId, versionId]);
+  const content = useMemo(() => {
+    const saved = richContent(doc);
+    return saved && components ? expandComponents(saved, components) : null;
+  }, [doc, components]);
   const extensions = useMemo(() => contentExtensions([LoopComponent.configure({ preview: true })]), []);
   const editor = useEditor(
     { extensions, content, editable: false, shouldRerenderOnTransaction: false, editorProps: { attributes: { 'aria-label': 'Version content' } } },
     [content],
   );
+  if (error) return <p className="form-error">{error}</p>;
+  if (!components) return <Spinner label="Loading version" />;
   return (
     <div className="page-paper page-preview" data-testid="version-paper">
       <EditorContent editor={editor} className="page-editor" />

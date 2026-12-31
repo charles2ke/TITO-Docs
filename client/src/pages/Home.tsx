@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type DragEvent, type ReactNode } from
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   Clock,
+  CloudOff,
   Code2,
   Copy,
   ExternalLink,
@@ -63,6 +64,8 @@ export function Home() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const [offline, setOffline] = useState(!navigator.onLine);
+
   const load = useCallback(async () => {
     try {
       const result = query ? await api.search(query, typeFilter || undefined) : await api.listFiles(view, typeFilter || undefined);
@@ -76,6 +79,19 @@ export function Home() {
   useEffect(() => {
     setFiles(null);
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    const update = () => {
+      setOffline(!navigator.onLine);
+      if (navigator.onLine) void load();
+    };
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
   }, [load]);
 
   useEffect(() => {
@@ -172,6 +188,9 @@ export function Home() {
           onSelect: () => setDialog({ kind: 'delete', file }),
         },
       ];
+    }
+    if (file.type === 'component') {
+      return [{ label: 'Open in new tab', icon: <ExternalLink size={16} />, onSelect: () => window.open(fileUrl(file), '_blank', 'noopener') }];
     }
     const editable = file.role === 'owner' || file.role === 'editor';
     return [
@@ -298,6 +317,12 @@ export function Home() {
           }}
           onDrop={onDrop}
         >
+          {offline && (
+            <div className="banner banner-info" role="status">
+              <CloudOff size={16} />
+              <span>You're offline. Files you've opened on this device can still be edited; changes sync when you reconnect.</span>
+            </div>
+          )}
           {view === 'recent' && !query && (
             <section className="templates" aria-labelledby="templates-title">
               <h2 id="templates-title">Start something new</h2>
@@ -364,6 +389,7 @@ export function Home() {
                 <option value="code">Code files</option>
                 <option value="workspace">Workspaces</option>
                 {query && <option value="page">Pages</option>}
+                {query && <option value="component">Loop components</option>}
               </select>
             </div>
             {view === 'trash' && !query && (
@@ -397,7 +423,7 @@ export function Home() {
                             <span>{file.title}</span>
                           </span>
                         ) : (
-                          <Link to={fileUrl(file)} className="file-name">
+                          <Link to={fileUrl('page' in file && file.page ? file.page : file)} className="file-name">
                             <FileTypeIcon type={file.type} icon={file.icon} />
                             <span>
                               {file.title}
@@ -407,7 +433,10 @@ export function Home() {
                             {file.linkAccess !== 'none' && <Users size={14} className="muted" aria-label="Shared by link" />}
                           </Link>
                         )}
-                        <span className="type-label">{TYPE_LABELS[file.type]}</span>
+                        <span className="type-label">
+                          {TYPE_LABELS[file.type]}
+                          {'page' in file && file.page && ` in ${file.page.title}`}
+                        </span>
                       </td>
                       <td className="col-owner">{file.ownerId === user.id ? 'me' : file.ownerName}</td>
                       <td className="col-date">
