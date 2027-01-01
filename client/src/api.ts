@@ -24,20 +24,26 @@ export class ApiError extends Error {
 }
 
 let sessionBlocked = false;
+let sessionGeneration = 0;
 
 export function setSessionBlocked(blocked: boolean): void {
+  if (sessionBlocked !== blocked) sessionGeneration += 1;
   sessionBlocked = blocked;
 }
 
-export function requireAccountSession(): void {
-  if (sessionBlocked) throw new ApiError(401, 'Sign in to the original account before continuing.');
+export function requireAccountSession(generation = sessionGeneration): number {
+  if (sessionBlocked || generation !== sessionGeneration) {
+    throw new ApiError(401, 'Sign in to the original account before continuing.');
+  }
+  return sessionGeneration;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  if (!(
+  const publicRequest = (
     (method === 'GET' && (path === '/auth/me' || path === '/auth/config')) ||
     (method === 'POST' && path === '/auth/login')
-  )) requireAccountSession();
+  );
+  const generation = publicRequest ? null : requireAccountSession();
   const response = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
@@ -53,7 +59,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     }
     throw new ApiError(response.status, message);
   }
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  if (generation !== null) requireAccountSession(generation);
+  return data;
 }
 
 export interface NewFileInput {
@@ -120,10 +128,12 @@ export const api = {
   renameVersion: (id: string, versionId: string, name: string | null) =>
     request<{ versions: VersionMeta[] }>('PATCH', `/files/${id}/versions/${versionId}`, { name }),
   async versionState(id: string, versionId: string): Promise<Uint8Array> {
-    requireAccountSession();
+    const generation = requireAccountSession();
     const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin' });
     if (!response.ok) throw new ApiError(response.status, 'Could not load this version.');
-    return new Uint8Array(await response.arrayBuffer());
+    const state = new Uint8Array(await response.arrayBuffer());
+    requireAccountSession(generation);
+    return state;
   },
 
   pages: (workspaceId: string) => request<{ pages: FileMeta[] }>('GET', `/files/${workspaceId}/pages`),
@@ -134,7 +144,7 @@ export const api = {
   searchUsers: (q: string) => request<{ users: PublicUser[] }>('GET', `/users${query({ q })}`),
 
   async upload(file: Blob): Promise<string> {
-    requireAccountSession();
+    const generation = requireAccountSession();
     const response = await fetch('/api/uploads', {
       method: 'POST',
       credentials: 'same-origin',
@@ -142,6 +152,7 @@ export const api = {
       body: file,
     });
     const data = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
+    requireAccountSession(generation);
     if (!response.ok || !data.url) throw new ApiError(response.status, data.error ?? 'Upload failed');
     return data.url;
   },

@@ -130,9 +130,11 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
   }
   if (url.origin !== window.location.origin) return null;
   try {
-    requireAccountSession();
+    const generation = requireAccountSession();
     const response = await fetch(url, { credentials: 'same-origin' });
-    return response.ok ? await response.blob() : null;
+    const blob = response.ok ? await response.blob() : null;
+    requireAccountSession(generation);
+    return blob;
   } catch {
     return null;
   }

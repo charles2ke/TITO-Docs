@@ -63,6 +63,7 @@ test('recovers unsaved edits after the session ends without switching accounts',
     await dialog.getByRole('button', { name: 'Sign in' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(docEditor(page)).toContainText('Pending edits survive sign-in.');
+    await expect(editor.getByRole('link', { name: 'Session recovery', exact: true })).toBeVisible();
     await editor.goto(`/d/${doc.id}`);
     await waitForSync(editor);
     await expect.poll(() => editor.evaluate(() => {

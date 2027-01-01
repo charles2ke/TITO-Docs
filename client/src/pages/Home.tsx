@@ -76,7 +76,7 @@ export function Home() {
   useEffect(() => {
     setFiles(null);
     void load();
-  }, [load]);
+  }, [load, user]);
 
   useEffect(() => {
     document.title = 'TitoDocs';
