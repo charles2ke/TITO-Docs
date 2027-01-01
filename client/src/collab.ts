@@ -2,6 +2,7 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from
 import { useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import type { PublicUser, StatelessMessage } from '@shared/types';
+import { api } from './api';
 
 /** One collaboration document (`<fileId>` or `<fileId>:comments`) shared by every view that uses it. */
 export interface Room {
@@ -27,11 +28,40 @@ interface Entry extends Room {
 let socket: HocuspocusProviderWebsocket | null = null;
 let localUser: AwarenessUser | null = null;
 const rooms = new Map<string, Entry>();
+const sessionListeners = new Set<() => void>();
+let checkingSession = false;
 
 const getSocket = (): HocuspocusProviderWebsocket =>
   (socket ??= new HocuspocusProviderWebsocket({
-    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`,
+    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab?user=${encodeURIComponent(localUser?.id ?? '')}`,
+    onDisconnect: () => void checkSession(),
   }));
+
+async function checkSession(): Promise<void> {
+  if (checkingSession || !localUser) return;
+  checkingSession = true;
+  const expectedId = localUser.id;
+  try {
+    const { user } = await api.me();
+    if (localUser?.id === expectedId && user?.id !== expectedId) {
+      socket?.disconnect();
+      for (const listener of sessionListeners) listener();
+    }
+  } catch {
+    // A network failure is not evidence that the session expired.
+  } finally {
+    checkingSession = false;
+  }
+}
+
+export function onSessionExpired(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+export function reconnectSession(): void {
+  void socket?.connect();
+}
 
 export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
   id: user.id,
@@ -73,7 +103,13 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
     provider.on('close', () => {
       if (getSocket().status === WebSocketStatus.Connected) drop(created);
     });
-    provider.on('authenticationFailed', () => drop(created));
+    provider.on('authenticationFailed', ({ reason }: { reason: string }) => {
+      if (reason === 'unauthorized') {
+        getSocket().webSocket?.close();
+      } else {
+        drop(created);
+      }
+    });
     provider.attach();
     if (localUser) provider.setAwarenessField('user', localUser);
     entry = created;

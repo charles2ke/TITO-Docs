@@ -83,9 +83,9 @@ const memberId = (members: { user: { id: string; username: string } }[], usernam
   members.find((member) => member.user.username === username)!.user.id;
 
 /** Resolves with the HTTP status the server answered a WebSocket upgrade with. */
-const upgradeStatus = (headers: Record<string, string>) =>
+const upgradeStatus = (headers: Record<string, string>, query = '') =>
   new Promise<number>((resolve, reject) => {
-    const socket = new WebSocket(server.url.replace('http', 'ws') + '/collab', { headers });
+    const socket = new WebSocket(server.url.replace('http', 'ws') + '/collab' + query, { headers });
     socket.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
     socket.on('open', () => {
       socket.close();
@@ -99,6 +99,11 @@ describe('collaboration', () => {
     assert.equal(await upgradeStatus({}), 401);
     assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: 'https://evil.example' }), 403);
     assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: server.url }), 101);
+    const aliceId = (await userOf(alice)).id;
+    const bobId = (await userOf(bob)).id;
+    assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: server.url }, `?user=${aliceId}`), 101);
+    assert.equal(await upgradeStatus({ cookie: bob.cookie, origin: server.url }, `?user=${aliceId}`), 401);
+    assert.equal(await upgradeStatus({ cookie: bob.cookie, origin: server.url }, `?user=${bobId}`), 101);
   });
 
   it('syncs edits live, persists them and indexes their text for search', async () => {

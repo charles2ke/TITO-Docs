@@ -6,6 +6,79 @@ const openShareDialog = async (page: Page, title: string) => {
   return page.getByRole('dialog', { name: `Share “${title}”` });
 };
 
+test('recovers unsaved edits after the session ends without switching accounts', async ({ page, browser }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Session recovery' });
+  await addMember(page, doc.id, 'victor', 'editor');
+  await page.goto(`/d/${doc.id}`);
+  await waitForSync(page);
+
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const login = await context.request.post('/api/auth/login', { data: USERS.maria });
+    expect(login.status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    await context.setOffline(true);
+    await docEditor(editor).click();
+    await editor.keyboard.type('Pending edits survive sign-in.');
+    await expect(docEditor(editor)).toContainText('Pending edits survive sign-in.');
+    await expect(editor.getByRole('dialog', { name: 'Sign in again' })).toHaveCount(0);
+
+    expect((await context.request.post('/api/auth/logout')).status()).toBe(200);
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    await context.setOffline(false);
+    const dialog = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await expect(docEditor(page)).not.toContainText('Pending edits survive sign-in.');
+    await snap(editor, 'collab-session-recovery');
+    await dialog.getByLabel('Password').fill('incorrect');
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Incorrect username or password');
+    await dialog.getByLabel('Password').fill(USERS.maria.password);
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(docEditor(page)).toContainText('Pending edits survive sign-in.');
+    await waitForSync(editor);
+    await editor.reload();
+    await waitForSync(editor);
+    await expect(docEditor(editor)).toContainText('Pending edits survive sign-in.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps unsaved edits visible when access is revoked during session recovery', async ({ page, browser, baseURL }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Recovery after access loss' });
+  await addMember(page, doc.id, 'victor', 'editor');
+  const context = await browser.newContext({ baseURL });
+  try {
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    await context.setOffline(true);
+    await docEditor(editor).click();
+    await editor.keyboard.type('Keep this private draft.');
+    await expect(docEditor(editor)).toContainText('Keep this private draft.');
+    expect((await context.request.post('/api/auth/logout')).status()).toBe(200);
+    const sharing = await page.request.get(`/api/files/${doc.id}/sharing`);
+    const member = (await sharing.json()).members.find((entry: { user: { username: string } }) => entry.user.username === 'victor');
+    expect((await page.request.delete(`/api/files/${doc.id}/members/${member.user.id}`)).status()).toBe(200);
+    await context.setOffline(false);
+    const dialog = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await dialog.getByLabel('Password').fill(USERS.victor.password);
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(editor.getByTestId('save-status')).toHaveText('No access');
+    await expect(docEditor(editor)).toContainText('Keep this private draft.');
+    await expect(docEditor(editor)).toHaveAttribute('contenteditable', 'false');
+  } finally {
+    await context.close();
+  }
+});
+
 test('two people edit the same document in real time', async ({ page, openAs }) => {
   const doc = await createFile(page, { type: 'doc', title: 'Team notes' });
   await page.goto(`/d/${doc.id}`);

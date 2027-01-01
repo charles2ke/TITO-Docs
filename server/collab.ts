@@ -270,7 +270,7 @@ export function createCollab(db: DB, config: Config): Collab {
 
     attach(server, { exclusive }) {
       server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+        const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost');
         if (pathname !== '/collab') {
           if (exclusive) socket.destroy();
           return;
@@ -278,6 +278,8 @@ export function createCollab(db: DB, config: Config): Collab {
         if (!isAllowedOrigin(req.headers, config)) return rejectUpgrade(socket, 403, 'Forbidden');
         const session = sessionFromCookieHeader(db, req.headers.cookie);
         if (!session) return rejectUpgrade(socket, 401, 'Unauthorized');
+        const expectedUser = searchParams.get('user');
+        if (expectedUser && expectedUser !== session.user.id) return rejectUpgrade(socket, 401, 'Unauthorized');
         wss.handleUpgrade(req, socket, head, (ws) =>
           handleSocket(ws, req, toPublicUser(session.user), session.tokenHash),
         );
