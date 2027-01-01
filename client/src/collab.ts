@@ -182,16 +182,21 @@ export function useRoomStatus(room: Room | null): RoomStatus {
     const onSynced = ({ state: synced }: { state: boolean }) => update({ synced });
     const onStatus = ({ status }: { status: ConnectionStatus }) => update({ status });
     const onUnsynced = () => update({ unsynced: provider.hasUnsyncedChanges });
-    const onDenied = ({ reason }: { reason: string }) => update({ denied: reason || 'forbidden' });
+    const onDenied = ({ reason }: { reason: string }) => {
+      if (reason !== 'unauthorized') update({ denied: reason || 'forbidden' });
+    };
+    const onAuthenticated = () => update({ denied: null });
     provider.on('synced', onSynced);
     provider.on('status', onStatus);
     provider.on('unsyncedChanges', onUnsynced);
     provider.on('authenticationFailed', onDenied);
+    provider.on('authenticated', onAuthenticated);
     return () => {
       provider.off('synced', onSynced);
       provider.off('status', onStatus);
       provider.off('unsyncedChanges', onUnsynced);
       provider.off('authenticationFailed', onDenied);
+      provider.off('authenticated', onAuthenticated);
     };
   }, [room]);
 
