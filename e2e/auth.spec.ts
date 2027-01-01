@@ -22,6 +22,36 @@ test.describe('signed out', () => {
     await snap(page, 'home-empty');
   });
 
+  test('rejects account changes from another tab and permits signing out during recovery', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL });
+    try {
+      expect((await context.request.post('/api/auth/login', { data: USERS.maria })).status()).toBe(200);
+      const page = await context.newPage();
+      await page.goto('/');
+      await expect(page.getByRole('button', { name: `Account: ${USERS.maria.displayName}` })).toBeVisible();
+      expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+
+      await page.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+      await page.getByText('Profile & password…', { exact: true }).click();
+      const profile = page.getByRole('dialog', { name: 'Profile', exact: true });
+      await profile.getByLabel('Display name', { exact: true }).fill('Must not update another account');
+      await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+      const recovery = page.getByRole('dialog', { name: 'Sign in again' });
+      await expect(recovery).toBeVisible();
+      expect((await (await context.request.get('/api/auth/me')).json()).user.displayName).toBe(USERS.victor.displayName);
+
+      await recovery.getByRole('button', { name: 'Close', exact: true }).click();
+      await profile.getByRole('button', { name: 'Close', exact: true }).click();
+      await page.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+      page.once('dialog', (dialog) => void dialog.accept());
+      await page.getByTestId('sign-out').click();
+      await expect(page).toHaveURL(/\/login$/);
+      expect((await (await context.request.get('/api/auth/me')).json()).user).toBeNull();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('rejects a wrong password, then signs in and out', async ({ page }) => {
     const victor = USERS.victor;
     await page.goto('/login');

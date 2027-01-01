@@ -125,7 +125,7 @@ npm run reset-password -- <username>
 docker exec titodocs node server/reset-password.ts <username>
 ```
 
-It prints a new random password and signs the account out everywhere. Pages they already have open keep their live connection until it reconnects. They can then choose a new password in their settings.
+It prints a new random password and signs the account out everywhere. Existing live-editing connections are closed within one heartbeat (25 seconds). The user can then sign in with the new password and choose a new one in their settings.
 
 ### Configuration
 
@@ -138,10 +138,14 @@ Set these environment variables to configure the server:
 | `DATA_DIR` | `./data` (`/data` in Docker) | Where the SQLite database (`titodocs.db`) and uploaded images (`uploads/`) are kept. |
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to stop new sign-ups. |
 | `SECURE_COOKIES` | `false` | Set to `true` when the site is served over HTTPS. |
-| `TRUST_PROXY` | `false` | Set to `true` behind a reverse proxy. Rate limits then use the client address from `X-Forwarded-For`, and the same-origin check uses `X-Forwarded-Host`. |
+| `TRUST_PROXY` | `false` | Set to `true` only behind one reverse proxy, with backend access restricted to that proxy. The proxy must overwrite or append trusted `X-Forwarded-For` and `X-Forwarded-Host` values; the server trusts only the nearest hop. |
 | `ALLOWED_ORIGINS` | (none) | Comma-separated extra origins that may change data and open live-editing connections. |
 | `MAX_UPLOAD_MB` | `10` | Largest image upload, in MB. |
 | `NODE_ENV` | | `production` serves the built client, like `npm start`. |
+
+The unauthenticated `GET /api/health` endpoint returns `{ "ok": true }` when
+the server's SQLite database is responding. Use it for basic health monitoring;
+it does not measure external AI providers or other deployment services.
 
 ### AI providers
 
@@ -184,12 +188,17 @@ data available to that account.
 
 **Behind a reverse proxy:**
 - Forward WebSocket upgrades on `/collab`, which live editing uses.
-- Set `TRUST_PROXY=true`, and set `SECURE_COOKIES=true` for HTTPS.
+- Set `TRUST_PROXY=true` only when there is one reverse proxy and backend access is restricted to that proxy (for example, through a firewall or private container network). Do not expose the backend port directly to clients: they could spoof forwarded headers and evade address-based login limits. Set `SECURE_COOKIES=true` for HTTPS. Ensure that proxy sanitizes or appends the forwarded headers rather than passing untrusted values through.
 - Requests that change data must come from the server's own origin. If the browser sees a different host name than the server does, add the public origin to `ALLOWED_ORIGINS`.
 
 **Backups.** Everything is in the data directory. Stop the server before copying it: SQLite runs in WAL mode, so a copy taken while the server is running may be inconsistent.
 
 ## Tests
+
+See [Contributing](https://github.com/charles2ke/TITO-Docs/blob/main/CONTRIBUTING.md),
+[Security](https://github.com/charles2ke/TITO-Docs/blob/main/SECURITY.md),
+[the changelog](https://github.com/charles2ke/TITO-Docs/blob/main/CHANGELOG.md), and the
+[production readiness notes](https://github.com/charles2ke/TITO-Docs/blob/main/docs/production-readiness.md).
 
 ```sh
 npm run typecheck

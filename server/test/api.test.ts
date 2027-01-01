@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer, request as proxyRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
-import { RateLimiter } from '../http.ts';
+import { isAllowedOrigin, RateLimiter } from '../http.ts';
+import { loadConfig } from '../config.ts';
 import { Client, startTestServer, type TestServer } from './helpers.ts';
 
 let server: TestServer;
@@ -19,6 +22,93 @@ after(async () => {
   await server.stop();
 });
 
+describe('health', () => {
+  it('reports healthy when the database responds', async () => {
+    const response = await new Client(server.url).get('/api/health');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data, { ok: true });
+  });
+
+  it('accepts an empty sessions table but fails when it is unavailable', async () => {
+    const backend = await startTestServer();
+    try {
+      const client = new Client(backend.url);
+      assert.equal((await client.get('/api/health')).status, 200);
+      backend.db.exec('DROP TABLE sessions');
+      const response = await client.get('/api/health');
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.data, { error: 'Something went wrong.' });
+    } finally {
+      await backend.stop();
+    }
+  });
+});
+
+describe('proxy origin checks', () => {
+  it('uses the forwarded host from the nearest proxy', () => {
+    const config = loadConfig({ trustProxy: true, allowedOrigins: [] });
+    assert.equal(
+      isAllowedOrigin(
+        {
+          origin: 'https://attacker.example',
+          host: 'internal',
+          'x-forwarded-host': 'attacker.example, docs.example',
+        },
+        config,
+      ),
+      false,
+    );
+  });
+
+  it('does not let clients bypass address limits by spoofing forwarded IPs', async () => {
+    const backend = await startTestServer(undefined, { trustProxy: true });
+    const proxy = createServer((incoming, outgoing) => {
+      const forwarded = incoming.headers['x-forwarded-for'];
+      const supplied = Array.isArray(forwarded) ? forwarded.join(', ') : forwarded;
+      const headers = {
+        ...incoming.headers,
+        host: `127.0.0.1:${backend.port}`,
+        'x-forwarded-for': `${supplied ? `${supplied}, ` : ''}${incoming.socket.remoteAddress}`,
+      };
+      const upstream = proxyRequest(
+        {
+          hostname: '127.0.0.1',
+          port: backend.port,
+          path: incoming.url,
+          method: incoming.method,
+          headers,
+        },
+        (response) => {
+          outgoing.writeHead(response.statusCode ?? 500, response.headers);
+          response.pipe(outgoing);
+        },
+      );
+      incoming.pipe(upstream);
+    });
+
+    try {
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+      const { port } = proxy.address() as AddressInfo;
+      const client = new Client(`http://127.0.0.1:${port}`);
+      let response: Awaited<ReturnType<Client['post']>> | undefined;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        response = await client.request(
+          'POST',
+          '/api/auth/login',
+          { username: `rotating-user-${attempt}`, password: 'wrong password' },
+          { 'x-forwarded-for': `192.0.2.${attempt + 1}` },
+        );
+        if (response.status === 429) break;
+        assert.equal(response.status, 401);
+      }
+      assert.equal(response?.status, 429);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await backend.stop();
+    }
+  });
+});
+
 const createFile = async (client: Client, body: Record<string, unknown>) => {
   const { status, data } = await client.post('/api/files', body);
   assert.equal(status, 201, JSON.stringify(data));
@@ -26,6 +116,56 @@ const createFile = async (client: Client, body: Record<string, unknown>) => {
 };
 
 describe('auth', () => {
+  it('rejects account-bound requests for a different session and still permits logout', async () => {
+    const account = await Client.register(server.url, 'identity-checker');
+    const otherAccount = await Client.register(server.url, 'identity-other');
+    const accountId = (await account.get('/api/auth/me')).data.user.id as string;
+    const otherAccountId = (await otherAccount.get('/api/auth/me')).data.user.id as string;
+    const mismatch = await account.request(
+      'POST',
+      '/api/files',
+      { type: 'doc', title: 'Must not be created' },
+      { 'x-titodocs-account-id': otherAccountId },
+    );
+    assert.equal(mismatch.status, 401);
+
+    const logout = await account.request('POST', '/api/auth/logout', {}, { 'x-titodocs-account-id': otherAccountId });
+    assert.equal(logout.status, 200);
+    account.cookie = '';
+    assert.equal((await account.get('/api/auth/me')).data.user, null);
+    assert.notEqual(accountId, otherAccountId);
+  });
+
+  it('guards case-insensitive and trailing-slash account-bound paths', async () => {
+    const account = await Client.register(server.url, 'identity-path-checker');
+    const otherAccount = await Client.register(server.url, 'identity-path-other');
+    const accountId = (await account.get('/api/auth/me')).data.user.id as string;
+    const otherAccountId = (await otherAccount.get('/api/auth/me')).data.user.id as string;
+
+    const variants = [
+      account.request('POST', '/API/FILES', { type: 'doc' }, { 'x-titodocs-account-id': otherAccountId }),
+      account.request('GET', '/UPLOADS/missing.png', undefined, { 'x-titodocs-account-id': otherAccountId }),
+      account.request(
+        'PATCH',
+        '/api/auth/me/',
+        { displayName: 'Must not be changed' },
+        { 'x-titodocs-account-id': otherAccountId },
+      ),
+      account.request(
+        'POST',
+        '/API/AUTH/PASSWORD/',
+        { currentPassword: 'correct horse battery', newPassword: 'another correct horse' },
+        { 'x-titodocs-account-id': otherAccountId },
+      ),
+    ];
+
+    for (const response of await Promise.all(variants)) {
+      assert.equal(response.status, 401);
+      assert.equal(response.data.error, 'The signed-in account does not match this request.');
+    }
+    assert.equal((await account.get('/api/auth/me')).data.user.id, accountId);
+  });
+
   it('signs in, out and rejects bad credentials', async () => {
     const carol = await Client.register(server.url, 'carol');
     assert.equal((await carol.get('/api/auth/me')).data.user.username, 'carol');
@@ -330,8 +470,32 @@ describe('uploads', () => {
     const image = await fetch(server.url + response.data.url, { headers: { cookie: bob.cookie } });
     assert.equal(image.status, 200);
     assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal(image.headers.get('cache-control'), 'private, no-store');
     assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await fetch(server.url + response.data.url)).status, 401);
+    const bobId = (await bob.get('/api/auth/me')).data.user.id as string;
+    assert.equal(
+      (
+        await fetch(server.url + response.data.url, {
+          headers: { cookie: alice.cookie, 'x-titodocs-account-id': bobId },
+        })
+      ).status,
+      401,
+    );
+  });
+
+  it('rejects a raw upload before processing it when the expected account differs', async () => {
+    const aliceId = (await alice.get('/api/auth/me')).data.user.id as string;
+    const bobId = (await bob.get('/api/auth/me')).data.user.id as string;
+    const before = server.db.prepare('SELECT COUNT(*) AS count FROM uploads').get() as { count: number };
+    const response = await alice.request('POST', '/api/uploads', new Uint8Array(png), {
+      'content-type': 'image/png',
+      'x-titodocs-account-id': bobId,
+    });
+    assert.equal(response.status, 401);
+    const after = server.db.prepare('SELECT COUNT(*) AS count FROM uploads').get() as { count: number };
+    assert.equal(after.count, before.count);
+    assert.notEqual(aliceId, bobId);
   });
 
   it('rejects anything that is not an image, whatever its declared type', async () => {

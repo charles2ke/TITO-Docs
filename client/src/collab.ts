@@ -2,6 +2,7 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from
 import { useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import type { PublicUser, StatelessMessage } from '@shared/types';
+import { api, setSessionBlocked } from './api';
 
 /** One collaboration document (`<fileId>` or `<fileId>:comments`) shared by every view that uses it. */
 export interface Room {
@@ -27,11 +28,47 @@ interface Entry extends Room {
 let socket: HocuspocusProviderWebsocket | null = null;
 let localUser: AwarenessUser | null = null;
 const rooms = new Map<string, Entry>();
+const sessionListeners = new Set<() => void>();
+let checkingSession = false;
 
 const getSocket = (): HocuspocusProviderWebsocket =>
   (socket ??= new HocuspocusProviderWebsocket({
-    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`,
+    url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab?user=${encodeURIComponent(localUser?.id ?? '')}`,
+    onDisconnect: () => void checkSession(),
   }));
+
+async function checkSession(): Promise<void> {
+  if (checkingSession || !localUser) return;
+  checkingSession = true;
+  const expectedUser = localUser;
+  try {
+    const { user } = await api.me();
+    if (localUser === expectedUser && user?.id !== expectedUser.id) {
+      setSessionBlocked(true);
+      socket?.disconnect();
+      for (const listener of sessionListeners) listener();
+    }
+  } catch {
+    // A network failure is not evidence that the session expired.
+  } finally {
+    checkingSession = false;
+  }
+}
+
+export function onSessionExpired(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+export function reconnectSession(): void {
+  if (!socket) return;
+  socket.shouldConnect = true;
+  void socket.connect();
+}
+
+export function disconnectSession(): void {
+  socket?.disconnect();
+}
 
 export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
   id: user.id,
@@ -43,6 +80,17 @@ export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
 export function setCollabUser(user: PublicUser | null): void {
   localUser = user && toAwarenessUser(user);
   for (const room of rooms.values()) room.provider.setAwarenessField('user', localUser);
+}
+
+export function hasPendingRoomChanges(): boolean {
+  return [...rooms.values()].some((room) => room.provider.hasUnsyncedChanges);
+}
+
+function releaseRoom(entry: Entry): void {
+  if (entry.refs > 0 || entry.provider.hasUnsyncedChanges) return;
+  rooms.delete(entry.name);
+  entry.provider.destroy();
+  entry.doc.destroy();
 }
 
 /**
@@ -69,11 +117,23 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
     const doc = new Y.Doc();
     const provider = new HocuspocusProvider({ websocketProvider: getSocket(), name, document: doc });
     const created: Entry = { name, doc, provider, refs: 0 };
+    provider.on('unsyncedChanges', () => {
+      if (created.refs === 0 && !provider.hasUnsyncedChanges) {
+        clearTimeout(created.releaseTimer);
+        created.releaseTimer = setTimeout(() => releaseRoom(created), 2000);
+      }
+    });
     // A close while the socket stays open means the server dropped just this document (access lost, file deleted).
     provider.on('close', () => {
       if (getSocket().status === WebSocketStatus.Connected) drop(created);
     });
-    provider.on('authenticationFailed', () => drop(created));
+    provider.on('authenticationFailed', ({ reason }: { reason: string }) => {
+      if (reason === 'unauthorized') {
+        getSocket().webSocket?.close();
+      } else {
+        drop(created);
+      }
+    });
     provider.attach();
     if (localUser) provider.setAwarenessField('user', localUser);
     entry = created;
@@ -94,12 +154,7 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
       released = true;
       current.refs -= 1;
       if (current.refs > 0) return;
-      current.releaseTimer = setTimeout(() => {
-        if (current.refs > 0) return;
-        rooms.delete(name);
-        current.provider.destroy();
-        current.doc.destroy();
-      }, 2000);
+      current.releaseTimer = setTimeout(() => releaseRoom(current), 2000);
     },
   };
 }
@@ -146,16 +201,21 @@ export function useRoomStatus(room: Room | null): RoomStatus {
     const onSynced = ({ state: synced }: { state: boolean }) => update({ synced });
     const onStatus = ({ status }: { status: ConnectionStatus }) => update({ status });
     const onUnsynced = () => update({ unsynced: provider.hasUnsyncedChanges });
-    const onDenied = ({ reason }: { reason: string }) => update({ denied: reason || 'forbidden' });
+    const onDenied = ({ reason }: { reason: string }) => {
+      if (reason !== 'unauthorized') update({ denied: reason || 'forbidden' });
+    };
+    const onAuthenticated = () => update({ denied: null });
     provider.on('synced', onSynced);
     provider.on('status', onStatus);
     provider.on('unsyncedChanges', onUnsynced);
     provider.on('authenticationFailed', onDenied);
+    provider.on('authenticated', onAuthenticated);
     return () => {
       provider.off('synced', onSynced);
       provider.off('status', onStatus);
       provider.off('unsyncedChanges', onUnsynced);
       provider.off('authenticationFailed', onDenied);
+      provider.off('authenticated', onAuthenticated);
     };
   }, [room]);
 

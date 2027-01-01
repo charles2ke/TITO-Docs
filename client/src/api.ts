@@ -23,11 +23,57 @@ export class ApiError extends Error {
   }
 }
 
+export class AccountSessionError extends ApiError {}
+
+let sessionBlocked = false;
+let sessionGeneration = 0;
+let expectedAccountId: string | null = null;
+const accountMismatchListeners = new Set<() => void>();
+const ACCOUNT_MISMATCH_MESSAGE = 'The signed-in account does not match this request.';
+
+export function setSessionBlocked(blocked: boolean): void {
+  if (sessionBlocked !== blocked) sessionGeneration += 1;
+  sessionBlocked = blocked;
+}
+
+export function onAccountSessionMismatch(listener: () => void): () => void {
+  accountMismatchListeners.add(listener);
+  return () => accountMismatchListeners.delete(listener);
+}
+
+export function accountIdentityHeaders(): Record<string, string> {
+  return expectedAccountId ? { 'X-TitoDocs-Account-Id': expectedAccountId } : {};
+}
+
+export function handleAccountMismatch(status: number, message: string, generation: number): boolean {
+  if (status !== 401 || message !== ACCOUNT_MISMATCH_MESSAGE || generation !== sessionGeneration || sessionBlocked) {
+    return false;
+  }
+  setSessionBlocked(true);
+  for (const listener of accountMismatchListeners) listener();
+  return true;
+}
+
+export function requireAccountSession(generation = sessionGeneration): number {
+  if (sessionBlocked || generation !== sessionGeneration) {
+    throw new AccountSessionError(401, 'Sign in to the original account before continuing.');
+  }
+  return sessionGeneration;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const publicRequest = (
+    (method === 'GET' && (path === '/auth/me' || path === '/auth/config')) ||
+    (method === 'POST' && ['/auth/login', '/auth/register', '/auth/logout'].includes(path))
+  );
+  const generation = publicRequest ? null : requireAccountSession();
+  const headers = accountIdentityHeaders();
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (publicRequest) delete headers['X-TitoDocs-Account-Id'];
   const response = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -37,9 +83,20 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     } catch {
       // Not JSON (e.g. a proxy error page).
     }
+    if (generation !== null) {
+      handleAccountMismatch(response.status, message, generation);
+      requireAccountSession(generation);
+    }
     throw new ApiError(response.status, message);
   }
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  if (generation !== null) requireAccountSession(generation);
+  if ((method === 'GET' && path === '/auth/me' && expectedAccountId === null) ||
+      ((method === 'POST' && ['/auth/login', '/auth/register'].includes(path)) && expectedAccountId === null)) {
+    const user = (data as { user?: PublicUser | null }).user;
+    if (user) expectedAccountId = user.id;
+  }
+  return data;
 }
 
 export interface NewFileInput {
@@ -106,9 +163,22 @@ export const api = {
   renameVersion: (id: string, versionId: string, name: string | null) =>
     request<{ versions: VersionMeta[] }>('PATCH', `/files/${id}/versions/${versionId}`, { name }),
   async versionState(id: string, versionId: string): Promise<Uint8Array> {
-    const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin' });
-    if (!response.ok) throw new ApiError(response.status, 'Could not load this version.');
-    return new Uint8Array(await response.arrayBuffer());
+    const generation = requireAccountSession();
+    const headers = accountIdentityHeaders();
+    const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin', headers });
+    if (!response.ok) {
+      let message = '';
+      try {
+        message = ((await response.json()) as { error?: string }).error ?? '';
+      } catch {
+        // Not JSON (e.g. a proxy error page).
+      }
+      if (!handleAccountMismatch(response.status, message, generation)) requireAccountSession(generation);
+      throw new ApiError(response.status, 'Could not load this version.');
+    }
+    const state = new Uint8Array(await response.arrayBuffer());
+    requireAccountSession(generation);
+    return state;
   },
 
   pages: (workspaceId: string) => request<{ pages: FileMeta[] }>('GET', `/files/${workspaceId}/pages`),
@@ -119,14 +189,24 @@ export const api = {
   searchUsers: (q: string) => request<{ users: PublicUser[] }>('GET', `/users${query({ q })}`),
 
   async upload(file: Blob): Promise<string> {
+    const generation = requireAccountSession();
     const response = await fetch('/api/uploads', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        ...accountIdentityHeaders(),
+      },
       body: file,
     });
     const data = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
-    if (!response.ok || !data.url) throw new ApiError(response.status, data.error ?? 'Upload failed');
+    if (!response.ok) {
+      const message = data.error ?? 'Upload failed';
+      if (!handleAccountMismatch(response.status, message, generation)) requireAccountSession(generation);
+      throw new ApiError(response.status, message);
+    }
+    requireAccountSession(generation);
+    if (!data.url) throw new ApiError(response.status, data.error ?? 'Upload failed');
     return data.url;
   },
 };

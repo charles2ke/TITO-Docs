@@ -6,6 +6,209 @@ const openShareDialog = async (page: Page, title: string) => {
   return page.getByRole('dialog', { name: `Share “${title}”` });
 };
 
+test('reconnects when recovery finishes before the old socket closes', async ({ page, browser, baseURL }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Fast recovery' });
+  await page.goto(`/d/${doc.id}`);
+  await waitForSync(page);
+
+  const context = await browser.newContext({ baseURL });
+  try {
+    expect((await context.request.post('/api/auth/login', { data: USERS.maria })).status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.addInitScript(() => {
+      const originalClose = WebSocket.prototype.close;
+      WebSocket.prototype.close = function (code, reason) {
+        Object.assign(window, { releaseSocketClose: () => originalClose.call(this, code, reason) });
+      };
+    });
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    await editor.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+    await editor.getByText('Profile & password…', { exact: true }).click();
+    const profile = editor.getByRole('dialog', { name: 'Profile', exact: true });
+    await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+    const recovery = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(recovery).toBeVisible();
+    await expect.poll(() => editor.evaluate(() => typeof (window as unknown as { releaseSocketClose?: unknown }).releaseSocketClose)).toBe('function');
+    await recovery.getByLabel('Password').fill(USERS.maria.password);
+    await recovery.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(recovery).toHaveCount(0);
+    await editor.evaluate(() => (window as unknown as { releaseSocketClose: () => void }).releaseSocketClose());
+    await expect(editor.getByTestId('save-status')).toContainText('Offline');
+    await waitForSync(editor);
+    await profile.getByRole('button', { name: 'Close', exact: true }).click();
+    await docEditor(editor).click();
+    await editor.keyboard.type('Reconnected after fast sign-in.');
+    await expect(docEditor(page)).toContainText('Reconnected after fast sign-in.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('disconnects collaboration on an account mismatch and preserves the open editor', async ({ page, browser, baseURL }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Account mismatch recovery' });
+  await addMember(page, doc.id, 'victor', 'editor');
+  await page.goto(`/d/${doc.id}`);
+  await waitForSync(page);
+
+  const context = await browser.newContext({ baseURL });
+  try {
+    expect((await context.request.post('/api/auth/login', { data: USERS.maria })).status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+
+    let releaseReload!: () => void;
+    let notifyReload!: () => void;
+    const reloadStarted = new Promise<void>((resolve) => { notifyReload = resolve; });
+    const allowReload = new Promise<void>((resolve) => { releaseReload = resolve; });
+    await editor.route(`**/api/files/${doc.id}`, async (route) => {
+      notifyReload();
+      await allowReload;
+      await route.continue();
+    });
+    expect((await page.request.put(`/api/files/${doc.id}/sharing`, { data: { linkAccess: 'view' } })).status()).toBe(200);
+    await reloadStarted;
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+
+    await editor.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+    await editor.getByText('Profile & password…', { exact: true }).click();
+    const profile = editor.getByRole('dialog', { name: 'Profile', exact: true });
+    await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+    const recovery = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(recovery).toBeVisible();
+    const reloadFinished = editor.waitForResponse((response) =>
+      response.request().method() === 'GET' && response.url().endsWith(`/api/files/${doc.id}`));
+    releaseReload();
+    await reloadFinished;
+    await expect(editor.getByTestId('save-status')).toContainText('Offline');
+    await expect(docEditor(editor)).toBeVisible();
+    await recovery.getByRole('button', { name: 'Close', exact: true }).click();
+    await profile.getByRole('button', { name: 'Close', exact: true }).click();
+    await docEditor(editor).click();
+    await editor.keyboard.type('Keep this edit until the original account returns.');
+    await expect(docEditor(page)).not.toContainText('Keep this edit until the original account returns.');
+
+    await editor.getByRole('alert').getByRole('button', { name: 'Sign in', exact: true }).click();
+    await recovery.getByLabel('Password').fill(USERS.maria.password);
+    await recovery.getByRole('button', { name: 'Sign in' }).click();
+    await expect(recovery).toHaveCount(0);
+    await expect(docEditor(page)).toContainText('Keep this edit until the original account returns.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('recovers unsaved edits after the session ends without switching accounts', async ({ page, browser }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Session recovery' });
+  await addMember(page, doc.id, 'victor', 'editor');
+  await page.goto(`/d/${doc.id}`);
+  await waitForSync(page);
+
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const login = await context.request.post('/api/auth/login', { data: USERS.maria });
+    expect(login.status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    await context.setOffline(true);
+    await docEditor(editor).click();
+    await editor.keyboard.type('Pending edits survive sign-in.');
+    await expect(docEditor(editor)).toContainText('Pending edits survive sign-in.');
+    await expect(editor.getByRole('dialog', { name: 'Sign in again' })).toHaveCount(0);
+
+    expect((await context.request.post('/api/auth/logout')).status()).toBe(200);
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    await context.setOffline(false);
+    const dialog = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await expect(docEditor(page)).not.toContainText('Pending edits survive sign-in.');
+    await snap(editor, 'collab-session-recovery');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    let profileWrites = 0;
+    editor.on('request', (request) => {
+      if (request.method() === 'PATCH' && request.url().endsWith('/api/auth/me')) profileWrites += 1;
+    });
+    await editor.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+    await editor.getByText('Profile & password…', { exact: true }).click();
+    const profile = editor.getByRole('dialog', { name: 'Profile', exact: true });
+    await profile.getByLabel('Display name', { exact: true }).fill('Must not change Victor');
+    await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+    await expect(profile).toContainText('Sign in to the original account before continuing.');
+    expect(profileWrites).toBe(0);
+    expect((await (await context.request.get('/api/auth/me')).json()).user.displayName).toBe(USERS.victor.displayName);
+    await profile.getByRole('button', { name: 'Close', exact: true }).click();
+    await editor.getByRole('link', { name: 'TitoDocs home', exact: true }).click();
+    await expect(editor).toHaveURL(new URL('/', editor.url()).href);
+    // Past the room-release delay, the draft must still be available for recovery.
+    await editor.waitForTimeout(2500);
+    expect(await editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(true);
+    await editor.getByRole('alert').getByRole('button', { name: 'Sign in', exact: true }).click();
+    await dialog.getByLabel('Password').fill('incorrect');
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Incorrect username or password');
+    await dialog.getByLabel('Password').fill(USERS.maria.password);
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(docEditor(page)).toContainText('Pending edits survive sign-in.');
+    await expect(editor.getByRole('link', { name: 'Session recovery', exact: true })).toBeVisible();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    await expect.poll(() => editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(false);
+    await editor.reload();
+    await waitForSync(editor);
+    await expect(docEditor(editor)).toContainText('Pending edits survive sign-in.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps unsaved edits visible when access is revoked during session recovery', async ({ page, browser, baseURL }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Recovery after access loss' });
+  await addMember(page, doc.id, 'victor', 'editor');
+  const context = await browser.newContext({ baseURL });
+  try {
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    await context.setOffline(true);
+    await docEditor(editor).click();
+    await editor.keyboard.type('Keep this private draft.');
+    await expect(docEditor(editor)).toContainText('Keep this private draft.');
+    expect((await context.request.post('/api/auth/logout')).status()).toBe(200);
+    const sharing = await page.request.get(`/api/files/${doc.id}/sharing`);
+    const member = (await sharing.json()).members.find((entry: { user: { username: string } }) => entry.user.username === 'victor');
+    expect((await page.request.delete(`/api/files/${doc.id}/members/${member.user.id}`)).status()).toBe(200);
+    await context.setOffline(false);
+    const dialog = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await dialog.getByLabel('Password').fill(USERS.victor.password);
+    await dialog.getByRole('button', { name: 'Sign in' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(editor.getByTestId('save-status')).toHaveText('No access');
+    await expect(docEditor(editor)).toContainText('Keep this private draft.');
+    await expect(docEditor(editor)).toHaveAttribute('contenteditable', 'false');
+    expect(await editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test('two people edit the same document in real time', async ({ page, openAs }) => {
   const doc = await createFile(page, { type: 'doc', title: 'Team notes' });
   await page.goto(`/d/${doc.id}`);

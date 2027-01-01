@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileMeta, FileType } from '@shared/types';
+import { accountIdentityHeaders, handleAccountMismatch, requireAccountSession } from '../api';
 
 export function fileUrl(file: Pick<FileMeta, 'id' | 'type' | 'workspaceId'>): string {
   switch (file.type) {
@@ -128,10 +129,29 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
     return null;
   }
   if (url.origin !== window.location.origin) return null;
+  const generation = requireAccountSession();
   try {
-    const response = await fetch(url, { credentials: 'same-origin' });
-    return response.ok ? await response.blob() : null;
+    // Bypass even uploads cached before the server disabled caching, so the identity guard runs.
+    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: accountIdentityHeaders() });
+    if (!response.ok) {
+      if (response.status === 401) {
+        let message = '';
+        try {
+          message = ((await response.json()) as { error?: string }).error ?? '';
+        } catch {
+          // Not JSON (e.g. a proxy error page).
+        }
+        handleAccountMismatch(response.status, message, generation);
+      }
+      requireAccountSession(generation);
+      return null;
+    }
+    const blob = await response.blob();
+    requireAccountSession(generation);
+    return blob;
   } catch {
+    // Network failures are optional images; a blocked or changed session must abort the export.
+    requireAccountSession(generation);
     return null;
   }
 }

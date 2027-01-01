@@ -58,9 +58,7 @@ export function uploadRoutes(db: DB, config: Config): { api: Router; files: Rout
     const name = String(req.params.name);
     if (!UPLOAD_NAME.test(name)) return next(notFound());
     res.sendFile(join(directory, name), {
-      maxAge: '365d',
-      immutable: true,
-      headers: { 'Cache-Control': 'private, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'" },
+      headers: { 'Cache-Control': 'private, no-store', 'Content-Security-Policy': "default-src 'none'" },
     }, (error) => {
       if (error && !res.headersSent) next(notFound());
     });

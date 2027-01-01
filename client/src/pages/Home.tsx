@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   Clock,
@@ -62,12 +62,16 @@ export function Home() {
   const [dialog, setDialog] = useState<Dialogs>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const loadGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     try {
       const result = query ? await api.search(query, typeFilter || undefined) : await api.listFiles(view, typeFilter || undefined);
+      if (generation !== loadGeneration.current) return;
       setFiles(result.files);
     } catch (error) {
+      if (generation !== loadGeneration.current) return;
       toast.error(error);
       setFiles([]);
     }
@@ -76,7 +80,8 @@ export function Home() {
   useEffect(() => {
     setFiles(null);
     void load();
-  }, [load]);
+    return () => { loadGeneration.current += 1; };
+  }, [load, user]);
 
   useEffect(() => {
     document.title = 'TitoDocs';

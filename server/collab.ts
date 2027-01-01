@@ -82,6 +82,8 @@ export interface Collab {
 }
 
 export function createCollab(db: DB, config: Config): Collab {
+  const hasActiveSession = (sessionHash: string): boolean =>
+    !!db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?').get(sessionHash, Date.now());
   /** Connections whose current message broke the comment rules (they are read-only until it has been handled). */
   const refused = new WeakSet<Connection>();
   /**
@@ -96,6 +98,7 @@ export function createCollab(db: DB, config: Config): Collab {
     maxDebounce: 8000,
 
     async onAuthenticate({ documentName, context, connectionConfig }) {
+      if (!hasActiveSession(context.sessionHash)) throw denied('unauthorized');
       const parsed = parseDocName(documentName);
       const file = parsed && getFile(db, parsed.fileId);
       const access = parsed && file && context.user ? documentAccess(db, context.user.id, file, parsed.kind) : null;
@@ -189,6 +192,22 @@ export function createCollab(db: DB, config: Config): Collab {
     sockets.add(ws);
     sessionSockets.set(sessionHash, sockets);
     const heartbeat = setInterval(() => {
+      try {
+        if (!hasActiveSession(sessionHash)) {
+          ws.terminate();
+          return;
+        }
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'collab.session_check_failed',
+            error: error instanceof Error ? { name: error.name, message: error.message } : { message: String(error) },
+          }),
+        );
+        ws.terminate();
+        return;
+      }
       if (ws.readyState === ws.OPEN) ws.ping();
     }, HEARTBEAT_MS);
     ws.on('message', (data: RawData) => connection.handleMessage(toUint8Array(data)));
@@ -251,7 +270,7 @@ export function createCollab(db: DB, config: Config): Collab {
 
     attach(server, { exclusive }) {
       server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+        const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost');
         if (pathname !== '/collab') {
           if (exclusive) socket.destroy();
           return;
@@ -259,6 +278,8 @@ export function createCollab(db: DB, config: Config): Collab {
         if (!isAllowedOrigin(req.headers, config)) return rejectUpgrade(socket, 403, 'Forbidden');
         const session = sessionFromCookieHeader(db, req.headers.cookie);
         if (!session) return rejectUpgrade(socket, 401, 'Unauthorized');
+        const expectedUser = searchParams.get('user');
+        if (expectedUser && expectedUser !== session.user.id) return rejectUpgrade(socket, 401, 'Unauthorized');
         wss.handleUpgrade(req, socket, head, (ws) =>
           handleSocket(ws, req, toPublicUser(session.user), session.tokenHash),
         );

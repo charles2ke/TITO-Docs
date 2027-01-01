@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileDetails, FileMeta, StatelessMessage } from '@shared/types';
-import { ApiError, api } from '../api';
+import { AccountSessionError, ApiError, api } from '../api';
 import { useStateless, type Room } from '../collab';
 
 export interface FileState {
@@ -16,6 +16,8 @@ export interface FileState {
 /** Loads a file's metadata over REST. */
 export function useFile(id: string): FileState {
   const [details, setDetails] = useState<FileDetails | null>(null);
+  const currentDetails = useRef(details);
+  currentDetails.current = details;
   const [error, setError] = useState<ApiError | null>(null);
   const [deleted, setDeleted] = useState(false);
   const requestGeneration = useRef(0);
@@ -30,6 +32,7 @@ export function useFile(id: string): FileState {
       setDeleted(!!next.file.trashedAt);
     } catch (caught) {
       if (generation !== requestGeneration.current) return;
+      if (caught instanceof AccountSessionError && currentDetails.current?.file.id === id) return;
       setError(caught instanceof ApiError ? caught : new ApiError(0, String(caught)));
     }
   }, [id]);

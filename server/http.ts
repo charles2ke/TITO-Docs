@@ -12,6 +12,7 @@ declare module 'express-serve-static-core' {
 }
 
 export const SESSION_COOKIE = 'titodocs_session';
+export const ACCOUNT_ID_HEADER = 'x-titodocs-account-id';
 
 export class HttpError extends Error {
   status: number;
@@ -104,6 +105,23 @@ export const authenticate =
     next();
   };
 
+/** Reject browser requests made for a different account than the session cookie identifies. */
+export const accountIdentityGuard: RequestHandler = (req, _res, next) => {
+  const path = req.path.toLowerCase().replace(/\/+$/, '') || '/';
+  const isAccountScopedApiRequest =
+    /^\/api\/(files|users|ai|uploads)(?:\/|$)/.test(path) ||
+    (path === '/api/auth/me' && req.method === 'PATCH') ||
+    (path === '/api/auth/password' && req.method === 'POST');
+  const isUploadResource = path.startsWith('/uploads/');
+  const headerIdentity = req.get(ACCOUNT_ID_HEADER);
+  const expectedId = isAccountScopedApiRequest || isUploadResource ? headerIdentity : undefined;
+
+  if (expectedId !== undefined && (typeof expectedId !== 'string' || expectedId !== req.user?.id)) {
+    return next(new HttpError(401, 'The signed-in account does not match this request.'));
+  }
+  next();
+};
+
 export const requireAuth: RequestHandler = (req, _res, next) => {
   if (!req.user) return next(new HttpError(401, 'Please sign in.'));
   next();
@@ -129,7 +147,7 @@ export function isAllowedOrigin(headers: IncomingHttpHeaders, config: Config): b
     return false;
   }
   const forwardedHost = config.trustProxy ? headers['x-forwarded-host'] : undefined;
-  const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost)?.split(',')[0].trim() ?? headers.host;
+  const host = (Array.isArray(forwardedHost) ? forwardedHost.at(-1) : forwardedHost)?.split(',').at(-1)?.trim() ?? headers.host;
   return !!host && originHost === host;
 }
 
@@ -218,6 +236,15 @@ export const errorHandler = (error: unknown, _req: Request, res: Response, _next
     res.status(status).json({ error: (error as Error).message || 'Bad request.' });
     return;
   }
-  console.error(error);
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event: 'http.unhandled_error',
+      error:
+        error instanceof Error
+          ? { name: error.name, message: error.message, stack: error.stack }
+          : { message: String(error) },
+    }),
+  );
   res.status(500).json({ error: 'Something went wrong.' });
 };

@@ -11,7 +11,7 @@ export async function renderMarkdown(markdown: string): Promise<DocumentFragment
     FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'iframe', 'object', 'embed'],
     FORBID_ATTR: ['style'],
     RETURN_DOM_FRAGMENT: true,
-  });
+  }) ?? document.createDocumentFragment();
   // Task list check boxes are shown, not ticked; other inputs (from raw HTML) are removed.
   for (const input of fragment.querySelectorAll('input')) {
     if (input.type === 'checkbox') input.disabled = true;

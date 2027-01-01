@@ -1,8 +1,9 @@
-import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { PublicUser } from '@shared/types';
-import { api } from './api';
-import { setCollabUser } from './collab';
+import { api, errorMessage, onAccountSessionMismatch, setSessionBlocked } from './api';
+import { disconnectSession, hasPendingRoomChanges, onSessionExpired, reconnectSession, setCollabUser } from './collab';
+import { Dialog } from './components/Dialog';
 
 interface AuthState {
   user: PublicUser | null;
@@ -14,9 +15,23 @@ const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<PublicUser | null>(null);
+  const originalUser = useRef<PublicUser | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [showSignIn, setShowSignIn] = useState(false);
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const setUser = useCallback((next: PublicUser | null) => {
+    if (next && originalUser.current && next.id !== originalUser.current.id) {
+      setSessionBlocked(true);
+      disconnectSession();
+      setExpired(true);
+      setShowSignIn(true);
+      return;
+    }
+    originalUser.current = next;
     setCollabUser(next);
     setUserState(next);
   }, []);
@@ -28,6 +43,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => setUser(null))
       .finally(() => setLoaded(true));
   }, [setUser]);
+
+  useEffect(() => onSessionExpired(() => {
+    setExpired(true);
+    setShowSignIn(true);
+  }), []);
+
+  useEffect(() => onAccountSessionMismatch(() => {
+    disconnectSession();
+    setExpired(true);
+    setShowSignIn(true);
+  }), []);
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (expired || hasPendingRoomChanges()) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [expired]);
+
+  const signInAgain = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!user) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.login(user.username, password);
+      if (result.user.id !== user.id) throw new Error('Please sign in to the original account.');
+      setSessionBlocked(false);
+      setUser(result.user);
+      setPassword('');
+      setExpired(false);
+      setShowSignIn(false);
+      reconnectSession();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const logout = useCallback(async () => {
     await api.logout().catch(() => undefined);
@@ -43,7 +98,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <AuthContext value={value}>{children}</AuthContext>;
+  return (
+    <AuthContext value={value}>
+      {expired && (
+        <div className="banner banner-warning" role="alert">
+          Your session ended. Keep this page open to preserve unsaved edits.
+          <button className="btn btn-sm" onClick={() => setShowSignIn(true)}>Sign in</button>
+        </div>
+      )}
+      {children}
+      {expired && showSignIn && user && (
+        <Dialog title="Sign in again" onClose={() => setShowSignIn(false)}>
+          <form className="form" onSubmit={signInAgain}>
+            <p className="dialog-message">Sign in as @{user.username} to reconnect. Keep this page open to preserve unsaved edits.</p>
+            <label className="field">
+              <span>Password</span>
+              <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required autoFocus />
+            </label>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <div className="dialog-actions">
+              <button className="btn btn-primary" type="submit" disabled={busy}>Sign in</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </AuthContext>
+  );
 }
 
 export function useAuth(): AuthState {

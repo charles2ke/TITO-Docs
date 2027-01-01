@@ -1,21 +1,15 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Security fixes are made for the latest release. Older releases are unsupported;
+upgrade to the latest release before reporting a vulnerability.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
-
-Use this section to tell people how to report a vulnerability.
-
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Please report vulnerabilities privately through
+[GitHub's vulnerability reporting form](https://github.com/charles2ke/TITO-Docs/security/advisories/new).
+Do not open a public issue. Include the affected version, steps to reproduce the
+issue, and its potential impact. The maintainers will acknowledge a report
+within five business days and coordinate any fix and disclosure with the
+reporter.

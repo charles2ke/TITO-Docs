@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { MessageType, type HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProvider, MessageType } from '@hocuspocus/provider';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { commentsUpdateAllowed } from '../comments.ts';
+import { resetPassword } from '../reset-password.ts';
 import { CODE_FIELD, THREADS_FIELD, commentsDocName } from '../../shared/types.ts';
 import { Client, connect, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
@@ -82,9 +83,9 @@ const memberId = (members: { user: { id: string; username: string } }[], usernam
   members.find((member) => member.user.username === username)!.user.id;
 
 /** Resolves with the HTTP status the server answered a WebSocket upgrade with. */
-const upgradeStatus = (headers: Record<string, string>) =>
+const upgradeStatus = (headers: Record<string, string>, query = '') =>
   new Promise<number>((resolve, reject) => {
-    const socket = new WebSocket(server.url.replace('http', 'ws') + '/collab', { headers });
+    const socket = new WebSocket(server.url.replace('http', 'ws') + '/collab' + query, { headers });
     socket.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
     socket.on('open', () => {
       socket.close();
@@ -98,6 +99,11 @@ describe('collaboration', () => {
     assert.equal(await upgradeStatus({}), 401);
     assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: 'https://evil.example' }), 403);
     assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: server.url }), 101);
+    const aliceId = (await userOf(alice)).id;
+    const bobId = (await userOf(bob)).id;
+    assert.equal(await upgradeStatus({ cookie: alice.cookie, origin: server.url }, `?user=${aliceId}`), 101);
+    assert.equal(await upgradeStatus({ cookie: bob.cookie, origin: server.url }, `?user=${aliceId}`), 401);
+    assert.equal(await upgradeStatus({ cookie: bob.cookie, origin: server.url }, `?user=${bobId}`), 101);
   });
 
   it('syncs edits live, persists them and indexes their text for search', async () => {
@@ -494,6 +500,79 @@ describe('collaboration', () => {
 
     ownerConnection.destroy();
     revokedConnection.destroy();
+  });
+
+  it('fails closed and logs when a heartbeat session query fails', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const file = await newFile('code');
+    const connection = connect(server, alice, file.id);
+    try {
+      await connection.synced;
+      const prepare = server.db.prepare.bind(server.db);
+      const failure = new Error('SQLITE_IOERR');
+      t.mock.method(server.db, 'prepare', (sql: string) => {
+        if (sql === 'SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?') throw failure;
+        return prepare(sql);
+      });
+      const log = t.mock.method(console, 'error', () => {});
+
+      assert.doesNotThrow(() => t.mock.timers.tick(25_000));
+      await waitFor(() => !connections(file.id).alice);
+      assert.ok(log.mock.calls.some(({ arguments: args }) => {
+        const entry = JSON.parse(args[0]);
+        return entry.level === 'error' && entry.event === 'collab.session_check_failed' &&
+          entry.error.message === failure.message;
+      }));
+      assert.equal((await new Client(server.url).get('/api/health')).status, 200);
+    } finally {
+      connection.destroy();
+    }
+  });
+
+  it('rechecks sessions for another document on an upgraded socket before the heartbeat', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const victim = await Client.register(server.url, 'document-reset-victim');
+    const first = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const second = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const connection = connect(server, victim, first.id);
+    const document = new Y.Doc();
+    let another: HocuspocusProvider | undefined;
+    try {
+      await connection.synced;
+      const socket = connection.provider.configuration.websocketProvider;
+      another = new HocuspocusProvider({ websocketProvider: socket, name: second.id, document });
+      const synced = new Promise<void>((resolve) => another!.on('synced', () => resolve()));
+      another.attach();
+      await synced;
+      assert.equal(connections(second.id)['document-reset-victim'], 'write');
+      another.destroy();
+      await waitFor(() => !connections(second.id)['document-reset-victim']);
+
+      assert.ok(await resetPassword(server.db, 'document-reset-victim'));
+      another = new HocuspocusProvider({ websocketProvider: socket, name: second.id, document });
+      const refused = new Promise<string>((resolve) => {
+        another!.on('authenticationFailed', ({ reason }: { reason: string }) => resolve(reason));
+      });
+      another.attach();
+      assert.equal(await refused, 'unauthorized');
+      assert.equal(connections(first.id)['document-reset-victim'], 'write');
+      assert.equal(connections(second.id)['document-reset-victim'], undefined);
+    } finally {
+      another?.destroy();
+      document.destroy();
+      connection.destroy();
+    }
+  });
+
+  it('disconnects collaboration sockets after an admin password reset', async () => {
+    const victim = await Client.register(server.url, 'reset-victim');
+    const file = (await victim.post('/api/files', { type: 'code' })).data.file;
+    const connection = connect(server, victim, file.id);
+    await connection.synced;
+    assert.ok(await resetPassword(server.db, 'reset-victim'));
+
+    await waitFor(() => !connections(file.id)['reset-victim'], 40_000);
+    connection.destroy();
   });
 
   it('keeps trashed files open read-only to the owner only, until restored', async () => {
