@@ -23,7 +23,21 @@ export class ApiError extends Error {
   }
 }
 
+let sessionBlocked = false;
+
+export function setSessionBlocked(blocked: boolean): void {
+  sessionBlocked = blocked;
+}
+
+export function requireAccountSession(): void {
+  if (sessionBlocked) throw new ApiError(401, 'Sign in to the original account before continuing.');
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (!(
+    (method === 'GET' && (path === '/auth/me' || path === '/auth/config')) ||
+    (method === 'POST' && path === '/auth/login')
+  )) requireAccountSession();
   const response = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
@@ -106,6 +120,7 @@ export const api = {
   renameVersion: (id: string, versionId: string, name: string | null) =>
     request<{ versions: VersionMeta[] }>('PATCH', `/files/${id}/versions/${versionId}`, { name }),
   async versionState(id: string, versionId: string): Promise<Uint8Array> {
+    requireAccountSession();
     const response = await fetch(`/api/files/${id}/versions/${versionId}`, { credentials: 'same-origin' });
     if (!response.ok) throw new ApiError(response.status, 'Could not load this version.');
     return new Uint8Array(await response.arrayBuffer());
@@ -119,6 +134,7 @@ export const api = {
   searchUsers: (q: string) => request<{ users: PublicUser[] }>('GET', `/users${query({ q })}`),
 
   async upload(file: Blob): Promise<string> {
+    requireAccountSession();
     const response = await fetch('/api/uploads', {
       method: 'POST',
       credentials: 'same-origin',

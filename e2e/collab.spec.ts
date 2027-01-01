@@ -32,6 +32,30 @@ test('recovers unsaved edits after the session ends without switching accounts',
     await expect(dialog).toBeVisible({ timeout: 30_000 });
     await expect(docEditor(page)).not.toContainText('Pending edits survive sign-in.');
     await snap(editor, 'collab-session-recovery');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    let profileWrites = 0;
+    editor.on('request', (request) => {
+      if (request.method() === 'PATCH' && request.url().endsWith('/api/auth/me')) profileWrites += 1;
+    });
+    await editor.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+    await editor.getByText('Profile & password…', { exact: true }).click();
+    const profile = editor.getByRole('dialog', { name: 'Profile', exact: true });
+    await profile.getByLabel('Display name', { exact: true }).fill('Must not change Victor');
+    await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+    await expect(profile).toContainText('Sign in to the original account before continuing.');
+    expect(profileWrites).toBe(0);
+    expect((await (await context.request.get('/api/auth/me')).json()).user.displayName).toBe(USERS.victor.displayName);
+    await profile.getByRole('button', { name: 'Close', exact: true }).click();
+    await editor.getByRole('link', { name: 'TitoDocs home', exact: true }).click();
+    await expect(editor).toHaveURL(new URL('/', editor.url()).href);
+    // Past the room-release delay, the draft must still be available for recovery.
+    await editor.waitForTimeout(2500);
+    expect(await editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(true);
+    await editor.getByRole('alert').getByRole('button', { name: 'Sign in', exact: true }).click();
     await dialog.getByLabel('Password').fill('incorrect');
     await dialog.getByRole('button', { name: 'Sign in' }).click();
     await expect(dialog.getByRole('alert')).toContainText('Incorrect username or password');
@@ -39,7 +63,13 @@ test('recovers unsaved edits after the session ends without switching accounts',
     await dialog.getByRole('button', { name: 'Sign in' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(docEditor(page)).toContainText('Pending edits survive sign-in.');
+    await editor.goto(`/d/${doc.id}`);
     await waitForSync(editor);
+    await expect.poll(() => editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(false);
     await editor.reload();
     await waitForSync(editor);
     await expect(docEditor(editor)).toContainText('Pending edits survive sign-in.');
@@ -74,6 +104,11 @@ test('keeps unsaved edits visible when access is revoked during session recovery
     await expect(editor.getByTestId('save-status')).toHaveText('No access');
     await expect(docEditor(editor)).toContainText('Keep this private draft.');
     await expect(docEditor(editor)).toHaveAttribute('contenteditable', 'false');
+    expect(await editor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    })).toBe(true);
   } finally {
     await context.close();
   }

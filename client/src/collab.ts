@@ -2,7 +2,7 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from
 import { useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import type { PublicUser, StatelessMessage } from '@shared/types';
-import { api } from './api';
+import { api, setSessionBlocked } from './api';
 
 /** One collaboration document (`<fileId>` or `<fileId>:comments`) shared by every view that uses it. */
 export interface Room {
@@ -40,10 +40,11 @@ const getSocket = (): HocuspocusProviderWebsocket =>
 async function checkSession(): Promise<void> {
   if (checkingSession || !localUser) return;
   checkingSession = true;
-  const expectedId = localUser.id;
+  const expectedUser = localUser;
   try {
     const { user } = await api.me();
-    if (localUser?.id === expectedId && user?.id !== expectedId) {
+    if (localUser === expectedUser && user?.id !== expectedUser.id) {
+      setSessionBlocked(true);
       socket?.disconnect();
       for (const listener of sessionListeners) listener();
     }
@@ -75,6 +76,17 @@ export function setCollabUser(user: PublicUser | null): void {
   for (const room of rooms.values()) room.provider.setAwarenessField('user', localUser);
 }
 
+export function hasPendingRoomChanges(): boolean {
+  return [...rooms.values()].some((room) => room.provider.hasUnsyncedChanges);
+}
+
+function releaseRoom(entry: Entry): void {
+  if (entry.refs > 0 || entry.provider.hasUnsyncedChanges) return;
+  rooms.delete(entry.name);
+  entry.provider.destroy();
+  entry.doc.destroy();
+}
+
 /**
  * Stops using a document the server dropped. The provider leaves without the close message that `detach` would send:
  * the server queues messages for documents the socket has no connection to, and would replay that one against the
@@ -99,6 +111,12 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
     const doc = new Y.Doc();
     const provider = new HocuspocusProvider({ websocketProvider: getSocket(), name, document: doc });
     const created: Entry = { name, doc, provider, refs: 0 };
+    provider.on('unsyncedChanges', () => {
+      if (created.refs === 0 && !provider.hasUnsyncedChanges) {
+        clearTimeout(created.releaseTimer);
+        created.releaseTimer = setTimeout(() => releaseRoom(created), 2000);
+      }
+    });
     // A close while the socket stays open means the server dropped just this document (access lost, file deleted).
     provider.on('close', () => {
       if (getSocket().status === WebSocketStatus.Connected) drop(created);
@@ -130,12 +148,7 @@ export function acquireRoom(name: string): { room: Room; release: () => void } {
       released = true;
       current.refs -= 1;
       if (current.refs > 0) return;
-      current.releaseTimer = setTimeout(() => {
-        if (current.refs > 0) return;
-        rooms.delete(name);
-        current.provider.destroy();
-        current.doc.destroy();
-      }, 2000);
+      current.releaseTimer = setTimeout(() => releaseRoom(current), 2000);
     },
   };
 }

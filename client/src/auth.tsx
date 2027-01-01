@@ -1,8 +1,8 @@
 import { createContext, use, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { PublicUser } from '@shared/types';
-import { api, errorMessage } from './api';
-import { onSessionExpired, reconnectSession, setCollabUser } from './collab';
+import { api, errorMessage, setSessionBlocked } from './api';
+import { hasPendingRoomChanges, onSessionExpired, reconnectSession, setCollabUser } from './collab';
 import { Dialog } from './components/Dialog';
 
 interface AuthState {
@@ -41,8 +41,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }), []);
 
   useEffect(() => {
-    if (!expired) return;
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    const warn = (event: BeforeUnloadEvent) => {
+      if (expired || hasPendingRoomChanges()) event.preventDefault();
+    };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [expired]);
@@ -55,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const result = await api.login(user.username, password);
       if (result.user.id !== user.id) throw new Error('Please sign in to the original account.');
+      setSessionBlocked(false);
       setUser(result.user);
       setPassword('');
       setExpired(false);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileMeta, FileType } from '@shared/types';
+import { requireAccountSession } from '../api';
 
 export function fileUrl(file: Pick<FileMeta, 'id' | 'type' | 'workspaceId'>): string {
   switch (file.type) {
@@ -129,6 +130,7 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
   }
   if (url.origin !== window.location.origin) return null;
   try {
+    requireAccountSession();
     const response = await fetch(url, { credentials: 'same-origin' });
     return response.ok ? await response.blob() : null;
   } catch {
