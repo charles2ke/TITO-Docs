@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { PublicUser } from '@shared/types';
 import { api, errorMessage, setSessionBlocked } from './api';
@@ -15,6 +15,7 @@ const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<PublicUser | null>(null);
+  const originalUser = useRef<PublicUser | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [expired, setExpired] = useState(false);
   const [showSignIn, setShowSignIn] = useState(false);
@@ -23,6 +24,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
 
   const setUser = useCallback((next: PublicUser | null) => {
+    if (next && originalUser.current && next.id !== originalUser.current.id) {
+      setSessionBlocked(true);
+      setExpired(true);
+      setShowSignIn(true);
+      return;
+    }
+    originalUser.current = next;
     setCollabUser(next);
     setUserState(next);
   }, []);
