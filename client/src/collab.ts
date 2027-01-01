@@ -64,6 +64,10 @@ export function reconnectSession(): void {
   void socket?.connect();
 }
 
+export function disconnectSession(): void {
+  socket?.disconnect();
+}
+
 export const toAwarenessUser = (user: PublicUser): AwarenessUser => ({
   id: user.id,
   name: user.displayName,

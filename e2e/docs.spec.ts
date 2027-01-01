@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Locator, Page, Route } from '@playwright/test';
-import { createFile, docEditor, expect, pickMenu, readPdf, showPdfPage, snap, test, waitForSync } from './fixtures.ts';
+import { createFile, docEditor, expect, pickMenu, readPdf, showPdfPage, snap, test, USERS, waitForSync } from './fixtures.ts';
 
 /** Pastes PNG images showing the given names, as if copied from a file manager. */
 async function pasteImages(editor: Locator, names: string[]): Promise<void> {
@@ -115,6 +115,95 @@ test('writes and formats a new document that is still there after a reload', asy
   expect(docx.suggestedFilename()).toBe('Quarterly report.docx');
   const bytes = await readFile(await docx.path());
   expect(bytes.subarray(0, 2).toString()).toBe('PK');
+});
+
+for (const format of ['PDF document (.pdf)', 'Microsoft Word (.docx)']) {
+  test(`stops ${format} export when an image request detects another account`, async ({ page }) => {
+    const file = await createFile(page, { type: 'doc' });
+    await page.goto(`/d/${file.id}`);
+    await waitForSync(page);
+    const editor = docEditor(page);
+    await editor.click();
+    await pasteImages(editor, ['guarded']);
+    const image = editor.locator('img');
+    await expect(image).toBeVisible();
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+
+    await page.evaluate(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (input, init) => {
+        if (String(input).includes('/uploads/')) {
+          document.documentElement.dataset.exportImageCache = init?.cache;
+        }
+        return originalFetch(input, init);
+      };
+    });
+    expect((await page.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    const downloads: string[] = [];
+    page.on('download', (download) => downloads.push(download.suggestedFilename()));
+    const response = page.waitForResponse((response) => response.url().includes('/uploads/') && response.request().resourceType() === 'fetch');
+    await pickMenu(page, ['File', 'Download', format]);
+    expect((await response).status()).toBe(401);
+    await expect(page.locator('html')).toHaveAttribute('data-export-image-cache', 'no-store');
+    await expect(page.getByText('Sign in to the original account before continuing.')).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Sign in again' })).toBeVisible();
+    expect(downloads).toEqual([]);
+  });
+}
+
+test('stops an export when its in-flight image response belongs to a stale session', async ({ page }) => {
+  const file = await createFile(page, { type: 'doc' });
+  await page.goto(`/d/${file.id}`);
+  await waitForSync(page);
+  const editor = docEditor(page);
+  await editor.click();
+  await pasteImages(editor, ['pending']);
+  const image = editor.locator('img');
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+
+  let release!: () => void;
+  let started!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const fetching = new Promise<void>((resolve) => (started = resolve));
+  await page.route('**/uploads/*', async (route) => {
+    const response = await route.fetch();
+    started();
+    await held;
+    await route.fulfill({ response });
+  });
+  const downloads: string[] = [];
+  page.on('download', (download) => downloads.push(download.suggestedFilename()));
+  await pickMenu(page, ['File', 'Download', 'Microsoft Word (.docx)']);
+  await fetching;
+  expect((await page.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+  await page.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+  await page.getByText('Profile & password…', { exact: true }).click();
+  const profile = page.getByRole('dialog', { name: 'Profile', exact: true });
+  await profile.getByLabel('Display name', { exact: true }).fill('Not saved');
+  await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+  const recovery = page.getByRole('dialog', { name: 'Sign in again' });
+  await expect(recovery).toBeVisible();
+  await recovery.getByLabel('Password').fill(USERS.maria.password);
+  await recovery.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(recovery).toBeHidden();
+  release();
+  await expect(page.getByText('Sign in to the original account before continuing.')).toBeVisible();
+  expect(downloads).toEqual([]);
+});
+
+test('still exports when an image fetch fails without a session change', async ({ page }) => {
+  const file = await createFile(page, { type: 'doc' });
+  await page.goto(`/d/${file.id}`);
+  await waitForSync(page);
+  const editor = docEditor(page);
+  await editor.click();
+  await pasteImages(editor, ['unavailable']);
+  await expect(editor.locator('img')).toBeVisible();
+  await page.route('**/uploads/*', (route) => route.abort());
+  const download = page.waitForEvent('download');
+  await pickMenu(page, ['File', 'Download', 'Microsoft Word (.docx)']);
+  expect((await download).suggestedFilename()).toMatch(/\.docx$/);
 });
 
 test('downloads a PDF with the formatting, links and bookmarks of the document', async ({ page }) => {

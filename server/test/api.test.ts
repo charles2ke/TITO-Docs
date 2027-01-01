@@ -136,6 +136,36 @@ describe('auth', () => {
     assert.notEqual(accountId, otherAccountId);
   });
 
+  it('guards case-insensitive and trailing-slash account-bound paths', async () => {
+    const account = await Client.register(server.url, 'identity-path-checker');
+    const otherAccount = await Client.register(server.url, 'identity-path-other');
+    const accountId = (await account.get('/api/auth/me')).data.user.id as string;
+    const otherAccountId = (await otherAccount.get('/api/auth/me')).data.user.id as string;
+
+    const variants = [
+      account.request('POST', '/API/FILES', { type: 'doc' }, { 'x-titodocs-account-id': otherAccountId }),
+      account.request('GET', '/UPLOADS/missing.png', undefined, { 'x-titodocs-account-id': otherAccountId }),
+      account.request(
+        'PATCH',
+        '/api/auth/me/',
+        { displayName: 'Must not be changed' },
+        { 'x-titodocs-account-id': otherAccountId },
+      ),
+      account.request(
+        'POST',
+        '/API/AUTH/PASSWORD/',
+        { currentPassword: 'correct horse battery', newPassword: 'another correct horse' },
+        { 'x-titodocs-account-id': otherAccountId },
+      ),
+    ];
+
+    for (const response of await Promise.all(variants)) {
+      assert.equal(response.status, 401);
+      assert.equal(response.data.error, 'The signed-in account does not match this request.');
+    }
+    assert.equal((await account.get('/api/auth/me')).data.user.id, accountId);
+  });
+
   it('signs in, out and rejects bad credentials', async () => {
     const carol = await Client.register(server.url, 'carol');
     assert.equal((await carol.get('/api/auth/me')).data.user.username, 'carol');
@@ -440,6 +470,7 @@ describe('uploads', () => {
     const image = await fetch(server.url + response.data.url, { headers: { cookie: bob.cookie } });
     assert.equal(image.status, 200);
     assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal(image.headers.get('cache-control'), 'private, no-store');
     assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await fetch(server.url + response.data.url)).status, 401);
     const bobId = (await bob.get('/api/auth/me')).data.user.id as string;

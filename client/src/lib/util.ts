@@ -129,9 +129,10 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
     return null;
   }
   if (url.origin !== window.location.origin) return null;
+  const generation = requireAccountSession();
   try {
-    const generation = requireAccountSession();
-    const response = await fetch(url, { credentials: 'same-origin', headers: accountIdentityHeaders() });
+    // Bypass even uploads cached before the server disabled caching, so the identity guard runs.
+    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: accountIdentityHeaders() });
     if (!response.ok) {
       if (response.status === 401) {
         let message = '';
@@ -149,6 +150,8 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
     requireAccountSession(generation);
     return blob;
   } catch {
+    // Network failures are optional images; a blocked or changed session must abort the export.
+    requireAccountSession(generation);
     return null;
   }
 }

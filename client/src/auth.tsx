@@ -2,7 +2,7 @@ import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, 
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { PublicUser } from '@shared/types';
 import { api, errorMessage, onAccountSessionMismatch, setSessionBlocked } from './api';
-import { hasPendingRoomChanges, onSessionExpired, reconnectSession, setCollabUser } from './collab';
+import { disconnectSession, hasPendingRoomChanges, onSessionExpired, reconnectSession, setCollabUser } from './collab';
 import { Dialog } from './components/Dialog';
 
 interface AuthState {
@@ -26,6 +26,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setUser = useCallback((next: PublicUser | null) => {
     if (next && originalUser.current && next.id !== originalUser.current.id) {
       setSessionBlocked(true);
+      disconnectSession();
       setExpired(true);
       setShowSignIn(true);
       return;
@@ -49,6 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }), []);
 
   useEffect(() => onAccountSessionMismatch(() => {
+    disconnectSession();
     setExpired(true);
     setShowSignIn(true);
   }), []);

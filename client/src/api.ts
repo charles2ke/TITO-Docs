@@ -23,6 +23,8 @@ export class ApiError extends Error {
   }
 }
 
+export class AccountSessionError extends ApiError {}
+
 let sessionBlocked = false;
 let sessionGeneration = 0;
 let expectedAccountId: string | null = null;
@@ -54,7 +56,7 @@ export function handleAccountMismatch(status: number, message: string, generatio
 
 export function requireAccountSession(generation = sessionGeneration): number {
   if (sessionBlocked || generation !== sessionGeneration) {
-    throw new ApiError(401, 'Sign in to the original account before continuing.');
+    throw new AccountSessionError(401, 'Sign in to the original account before continuing.');
   }
   return sessionGeneration;
 }
@@ -81,7 +83,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     } catch {
       // Not JSON (e.g. a proxy error page).
     }
-    if (generation !== null) handleAccountMismatch(response.status, message, generation);
+    if (generation !== null) {
+      handleAccountMismatch(response.status, message, generation);
+      requireAccountSession(generation);
+    }
     throw new ApiError(response.status, message);
   }
   const data = (await response.json()) as T;
