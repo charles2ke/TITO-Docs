@@ -6,6 +6,46 @@ const openShareDialog = async (page: Page, title: string) => {
   return page.getByRole('dialog', { name: `Share “${title}”` });
 };
 
+test('reconnects when recovery finishes before the old socket closes', async ({ page, browser, baseURL }) => {
+  const doc = await createFile(page, { type: 'doc', title: 'Fast recovery' });
+  await page.goto(`/d/${doc.id}`);
+  await waitForSync(page);
+
+  const context = await browser.newContext({ baseURL });
+  try {
+    expect((await context.request.post('/api/auth/login', { data: USERS.maria })).status()).toBe(200);
+    const editor = await context.newPage();
+    await editor.addInitScript(() => {
+      const originalClose = WebSocket.prototype.close;
+      WebSocket.prototype.close = function (code, reason) {
+        Object.assign(window, { releaseSocketClose: () => originalClose.call(this, code, reason) });
+      };
+    });
+    await editor.goto(`/d/${doc.id}`);
+    await waitForSync(editor);
+    expect((await context.request.post('/api/auth/login', { data: USERS.victor })).status()).toBe(200);
+    await editor.getByRole('button', { name: `Account: ${USERS.maria.displayName}` }).click();
+    await editor.getByText('Profile & password…', { exact: true }).click();
+    const profile = editor.getByRole('dialog', { name: 'Profile', exact: true });
+    await profile.getByRole('button', { name: 'Save profile', exact: true }).click();
+    const recovery = editor.getByRole('dialog', { name: 'Sign in again' });
+    await expect(recovery).toBeVisible();
+    await expect.poll(() => editor.evaluate(() => typeof (window as unknown as { releaseSocketClose?: unknown }).releaseSocketClose)).toBe('function');
+    await recovery.getByLabel('Password').fill(USERS.maria.password);
+    await recovery.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(recovery).toHaveCount(0);
+    await editor.evaluate(() => (window as unknown as { releaseSocketClose: () => void }).releaseSocketClose());
+    await expect(editor.getByTestId('save-status')).toContainText('Offline');
+    await waitForSync(editor);
+    await profile.getByRole('button', { name: 'Close', exact: true }).click();
+    await docEditor(editor).click();
+    await editor.keyboard.type('Reconnected after fast sign-in.');
+    await expect(docEditor(page)).toContainText('Reconnected after fast sign-in.');
+  } finally {
+    await context.close();
+  }
+});
+
 test('disconnects collaboration on an account mismatch and preserves the open editor', async ({ page, browser, baseURL }) => {
   const doc = await createFile(page, { type: 'doc', title: 'Account mismatch recovery' });
   await addMember(page, doc.id, 'victor', 'editor');

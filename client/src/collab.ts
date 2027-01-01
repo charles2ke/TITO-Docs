@@ -61,7 +61,9 @@ export function onSessionExpired(listener: () => void): () => void {
 }
 
 export function reconnectSession(): void {
-  void socket?.connect();
+  if (!socket) return;
+  socket.shouldConnect = true;
+  void socket.connect();
 }
 
 export function disconnectSession(): void {
