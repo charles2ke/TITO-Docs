@@ -1,7 +1,7 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router';
 import type { PublicUser } from '@shared/types';
-import { api, errorMessage, setSessionBlocked } from './api';
+import { api, errorMessage, onAccountSessionMismatch, setSessionBlocked } from './api';
 import { hasPendingRoomChanges, onSessionExpired, reconnectSession, setCollabUser } from './collab';
 import { Dialog } from './components/Dialog';
 
@@ -44,6 +44,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   useEffect(() => onSessionExpired(() => {
+    setExpired(true);
+    setShowSignIn(true);
+  }), []);
+
+  useEffect(() => onAccountSessionMismatch(() => {
     setExpired(true);
     setShowSignIn(true);
   }), []);

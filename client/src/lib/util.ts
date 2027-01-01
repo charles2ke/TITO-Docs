@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileMeta, FileType } from '@shared/types';
-import { requireAccountSession } from '../api';
+import { accountIdentityHeaders, handleAccountMismatch, requireAccountSession } from '../api';
 
 export function fileUrl(file: Pick<FileMeta, 'id' | 'type' | 'workspaceId'>): string {
   switch (file.type) {
@@ -131,8 +131,21 @@ export async function fetchSameOrigin(src: string): Promise<Blob | null> {
   if (url.origin !== window.location.origin) return null;
   try {
     const generation = requireAccountSession();
-    const response = await fetch(url, { credentials: 'same-origin' });
-    const blob = response.ok ? await response.blob() : null;
+    const response = await fetch(url, { credentials: 'same-origin', headers: accountIdentityHeaders() });
+    if (!response.ok) {
+      if (response.status === 401) {
+        let message = '';
+        try {
+          message = ((await response.json()) as { error?: string }).error ?? '';
+        } catch {
+          // Not JSON (e.g. a proxy error page).
+        }
+        handleAccountMismatch(response.status, message, generation);
+      }
+      requireAccountSession(generation);
+      return null;
+    }
+    const blob = await response.blob();
     requireAccountSession(generation);
     return blob;
   } catch {

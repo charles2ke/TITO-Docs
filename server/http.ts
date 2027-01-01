@@ -12,6 +12,7 @@ declare module 'express-serve-static-core' {
 }
 
 export const SESSION_COOKIE = 'titodocs_session';
+export const ACCOUNT_ID_HEADER = 'x-titodocs-account-id';
 
 export class HttpError extends Error {
   status: number;
@@ -103,6 +104,22 @@ export const authenticate =
     req.user = userFromCookieHeader(db, req.headers.cookie);
     next();
   };
+
+/** Reject browser requests made for a different account than the session cookie identifies. */
+export const accountIdentityGuard: RequestHandler = (req, _res, next) => {
+  const isAccountScopedApiRequest =
+    /^\/api\/(files|users|ai|uploads)(?:\/|$)/.test(req.path) ||
+    (req.path === '/api/auth/me' && req.method === 'PATCH') ||
+    (req.path === '/api/auth/password' && req.method === 'POST');
+  const isUploadResource = req.path.startsWith('/uploads/');
+  const headerIdentity = req.get(ACCOUNT_ID_HEADER);
+  const expectedId = isAccountScopedApiRequest || isUploadResource ? headerIdentity : undefined;
+
+  if (expectedId !== undefined && (typeof expectedId !== 'string' || expectedId !== req.user?.id)) {
+    return next(new HttpError(401, 'The signed-in account does not match this request.'));
+  }
+  next();
+};
 
 export const requireAuth: RequestHandler = (req, _res, next) => {
   if (!req.user) return next(new HttpError(401, 'Please sign in.'));

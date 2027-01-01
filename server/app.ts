@@ -3,7 +3,7 @@ import { AiService } from './ai.ts';
 import type { Collab } from './collab.ts';
 import type { Config } from './config.ts';
 import type { DB } from './db.ts';
-import { authenticate, errorHandler, notFound, originGuard } from './http.ts';
+import { accountIdentityGuard, authenticate, errorHandler, notFound, originGuard } from './http.ts';
 import { aiRoutes } from './routes/ai.ts';
 import { authRoutes } from './routes/auth.ts';
 import { fileRoutes } from './routes/files.ts';
@@ -46,6 +46,7 @@ export function createApp({ db, config, collab, frontend }: AppOptions): Express
   app.set('trust proxy', config.trustProxy ? 1 : false);
   app.use(securityHeaders(config));
   app.use(authenticate(db));
+  app.use(accountIdentityGuard);
 
   const uploads = uploadRoutes(db, config);
   app.use('/api', originGuard(config));

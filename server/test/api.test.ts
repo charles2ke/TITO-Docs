@@ -116,6 +116,26 @@ const createFile = async (client: Client, body: Record<string, unknown>) => {
 };
 
 describe('auth', () => {
+  it('rejects account-bound requests for a different session and still permits logout', async () => {
+    const account = await Client.register(server.url, 'identity-checker');
+    const otherAccount = await Client.register(server.url, 'identity-other');
+    const accountId = (await account.get('/api/auth/me')).data.user.id as string;
+    const otherAccountId = (await otherAccount.get('/api/auth/me')).data.user.id as string;
+    const mismatch = await account.request(
+      'POST',
+      '/api/files',
+      { type: 'doc', title: 'Must not be created' },
+      { 'x-titodocs-account-id': otherAccountId },
+    );
+    assert.equal(mismatch.status, 401);
+
+    const logout = await account.request('POST', '/api/auth/logout', {}, { 'x-titodocs-account-id': otherAccountId });
+    assert.equal(logout.status, 200);
+    account.cookie = '';
+    assert.equal((await account.get('/api/auth/me')).data.user, null);
+    assert.notEqual(accountId, otherAccountId);
+  });
+
   it('signs in, out and rejects bad credentials', async () => {
     const carol = await Client.register(server.url, 'carol');
     assert.equal((await carol.get('/api/auth/me')).data.user.username, 'carol');
@@ -422,6 +442,29 @@ describe('uploads', () => {
     assert.equal(image.headers.get('content-type'), 'image/png');
     assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await fetch(server.url + response.data.url)).status, 401);
+    const bobId = (await bob.get('/api/auth/me')).data.user.id as string;
+    assert.equal(
+      (
+        await fetch(server.url + response.data.url, {
+          headers: { cookie: alice.cookie, 'x-titodocs-account-id': bobId },
+        })
+      ).status,
+      401,
+    );
+  });
+
+  it('rejects a raw upload before processing it when the expected account differs', async () => {
+    const aliceId = (await alice.get('/api/auth/me')).data.user.id as string;
+    const bobId = (await bob.get('/api/auth/me')).data.user.id as string;
+    const before = server.db.prepare('SELECT COUNT(*) AS count FROM uploads').get() as { count: number };
+    const response = await alice.request('POST', '/api/uploads', new Uint8Array(png), {
+      'content-type': 'image/png',
+      'x-titodocs-account-id': bobId,
+    });
+    assert.equal(response.status, 401);
+    const after = server.db.prepare('SELECT COUNT(*) AS count FROM uploads').get() as { count: number };
+    assert.equal(after.count, before.count);
+    assert.notEqual(aliceId, bobId);
   });
 
   it('rejects anything that is not an image, whatever its declared type', async () => {
